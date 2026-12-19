@@ -1,0 +1,407 @@
+// Package tokens is qits-onboarding's domain: one-time onboarding tokens,
+// minted for a PERSON, a DEVICE, a WORKSTATION or a TARGET, listed and revoked.
+//
+// A token is qits_onb_<k>_ followed by base64url(32 random bytes), unpadded:
+// 54 characters, <k> the kind letter (p, d, w, t). Only its sha256 is stored;
+// the string is answered once, by the mint, and never logged. A token's state
+// is derived from its row, never stored.
+package tokens
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"qits.wohlben.eu/qits-integrations-golib/auth"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/config"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
+)
+
+// Kinds.
+const (
+	Person      = "PERSON"
+	Device      = "DEVICE"
+	Workstation = "WORKSTATION"
+	Target      = "TARGET"
+)
+
+// States.
+const (
+	Active   = "ACTIVE"
+	Redeemed = "REDEEMED"
+	Expired  = "EXPIRED"
+	Revoked  = "REVOKED"
+)
+
+// Prefix starts every token.
+const Prefix = "qits_onb_"
+
+// letters are the kind letters the one-line script dispatches on.
+var letters = map[string]string{Person: "p", Device: "d", Workstation: "w", Target: "t"}
+
+// Letter is kind's letter, "" for no kind.
+func Letter(kind string) string { return letters[kind] }
+
+// IsKind reports whether s is a kind.
+func IsKind(s string) bool { _, ok := letters[s]; return ok }
+
+// IsState reports whether s is a state.
+func IsState(s string) bool {
+	switch s {
+	case Active, Redeemed, Expired, Revoked:
+		return true
+	}
+	return false
+}
+
+// StateOf is t's state at now.
+func StateOf(t store.ObToken, now time.Time) string {
+	switch {
+	case t.RevokedAt != nil:
+		return Revoked
+	case t.RedeemedAt != nil:
+		return Redeemed
+	case !now.Before(t.ExpiresAt):
+		return Expired
+	}
+	return Active
+}
+
+// Hash is the sha256 of the whole token string, as ob_token.token_hash holds it.
+func Hash(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
+}
+
+// New is a fresh token of kind, its 32 bytes read from random.
+func New(kind string, random io.Reader) (string, error) {
+	letter := Letter(kind)
+	if letter == "" {
+		return "", fmt.Errorf("no kind %q", kind)
+	}
+	var b [32]byte
+	if _, err := io.ReadFull(random, b[:]); err != nil {
+		return "", fmt.Errorf("no random bytes for a token: %w", err)
+	}
+	return Prefix + letter + "_" + base64.RawURLEncoding.EncodeToString(b[:]), nil
+}
+
+// BadRequest is a mint that breaks a rule; Detail says which.
+type BadRequest struct{ Detail string }
+
+func (e *BadRequest) Error() string { return e.Detail }
+
+// ErrUpstream wraps a peer that could not answer.
+var ErrUpstream = errors.New("upstream")
+
+// ErrNotFound is a token id the service does not know.
+var ErrNotFound = errors.New("no such token")
+
+// NotActive is a revoke of a token that is no longer ACTIVE.
+type NotActive struct{ State string }
+
+func (e *NotActive) Error() string { return "the token is " + e.State }
+
+// MintRequest is the mint's body.
+type MintRequest struct {
+	Kind        string `json:"kind"`
+	Label       string `json:"label"`
+	TTL         string `json:"ttl,omitempty"`
+	TargetID    string `json:"targetId,omitempty"`
+	OwnerUserID string `json:"ownerUserId,omitempty"`
+}
+
+// Minted is the mint's answer: the only place the token string appears.
+type Minted struct {
+	Token     store.ObToken
+	State     string
+	Secret    string
+	PageURL   string
+	RedeemURL string
+	Line      string
+}
+
+// TargetChecker reads a qits-system target.
+type TargetChecker interface {
+	Target(ctx context.Context, id string) (*clients.Target, error)
+}
+
+// Service mints, lists and revokes tokens.
+type Service struct {
+	Queries *store.Queries
+	Audit   *audit.Recorder
+	Targets TargetChecker
+	Config  config.Config
+	// Random is where token bytes come from; crypto/rand when nil.
+	Random io.Reader
+	// Now is the clock; time.Now when nil.
+	Now func() time.Time
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Service) random() io.Reader {
+	if s.Random != nil {
+		return s.Random
+	}
+	return rand.Reader
+}
+
+// Caller is who calls, from the bearer's claims.
+type Caller struct {
+	Subject string
+	Roles   []string
+	Admin   bool
+	// ServiceOnly is a plain service client (qits:system, no person, no
+	// agent) that is not also an admin: it has no user of its own.
+	ServiceOnly bool
+}
+
+// CallerOf reads the caller from claims.
+func CallerOf(c *auth.Claims) Caller {
+	if c == nil {
+		return Caller{Subject: "anonymous", ServiceOnly: true}
+	}
+	admin := c.HasRole(auth.RoleAdmin)
+	service := c.HasRole(auth.RoleSystem) && c.ContextKind == "" && c.CredentialType == "" && len(c.Act) == 0
+	return Caller{Subject: c.Subject, Roles: append([]string(nil), c.Groups...), Admin: admin, ServiceOnly: service && !admin}
+}
+
+// Mint mints a token for req, by caller. Every call is audited, a refused
+// one too. A broken rule is a *BadRequest; qits-system out of reach wraps
+// ErrUpstream.
+func (s *Service) Mint(ctx context.Context, caller Caller, req MintRequest) (*Minted, error) {
+	entry := audit.Entry{Actor: caller.Subject, Roles: caller.Roles, Operation: audit.Mint, Kind: req.Kind}
+	m, err := s.mint(ctx, caller, req)
+	switch {
+	case err == nil:
+		entry.Outcome, entry.TokenID, entry.TokenHint = audit.OK, m.Token.ID, audit.HintOfHash(m.Token.TokenHash)
+	case errors.As(err, new(*BadRequest)):
+		entry.Outcome, entry.Reason, entry.Detail = audit.Refused, audit.ReasonBadRequest, err.Error()
+	case errors.Is(err, ErrUpstream):
+		entry.Outcome, entry.Reason, entry.Detail = audit.Failed, audit.ReasonUpstream, err.Error()
+	default:
+		entry.Outcome, entry.Detail = audit.Failed, err.Error()
+	}
+	if !IsKind(entry.Kind) {
+		entry.Kind = ""
+	}
+	s.Audit.Record(ctx, entry)
+	return m, err
+}
+
+func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Minted, error) {
+	if !IsKind(req.Kind) {
+		return nil, &BadRequest{"kind must be one of PERSON, DEVICE, WORKSTATION, TARGET"}
+	}
+	label := strings.TrimSpace(req.Label)
+	if n := utf8.RuneCountInString(label); n < 1 || n > 64 {
+		return nil, &BadRequest{"label must be 1 to 64 characters"}
+	}
+	ttl := s.Config.DefaultTTL
+	if req.TTL != "" {
+		d, err := time.ParseDuration(req.TTL)
+		if err != nil {
+			return nil, &BadRequest{fmt.Sprintf("ttl %q is not a duration such as 24h", req.TTL)}
+		}
+		ttl = d
+	}
+	if ttl < config.MinTTL || ttl > s.Config.MaxTTL {
+		return nil, &BadRequest{fmt.Sprintf("ttl must be between %s and %s", fmtDuration(config.MinTTL), fmtDuration(s.Config.MaxTTL))}
+	}
+	if req.Kind != Target && req.TargetID != "" {
+		return nil, &BadRequest{"targetId is only for a TARGET token"}
+	}
+
+	var owner, target *string
+	switch req.Kind {
+	case Person:
+		if req.OwnerUserID != "" {
+			return nil, &BadRequest{"a PERSON token takes no ownerUserId: its sponsor is the caller"}
+		}
+		if caller.ServiceOnly || caller.Subject == "" {
+			return nil, &BadRequest{"a PERSON token needs a person to sponsor it, and a service client is none"}
+		}
+		owner = &caller.Subject
+	case Device, Workstation:
+		switch {
+		case req.OwnerUserID != "" && !caller.Admin && !caller.ServiceOnly:
+			return nil, &BadRequest{"only an admin or the platform may mint for another user"}
+		case req.OwnerUserID != "":
+			o := strings.TrimSpace(req.OwnerUserID)
+			owner = &o
+		case caller.ServiceOnly:
+			return nil, &BadRequest{"a service client must name the ownerUserId of a " + req.Kind + " token"}
+		default:
+			owner = &caller.Subject
+		}
+	case Target:
+		if req.OwnerUserID != "" {
+			return nil, &BadRequest{"a TARGET token takes no ownerUserId"}
+		}
+		if req.TargetID == "" {
+			return nil, &BadRequest{"a TARGET token needs a targetId"}
+		}
+		id, err := ids.Parse(req.TargetID)
+		if err != nil {
+			return nil, &BadRequest{"targetId is not a UUID"}
+		}
+		t, err := s.Targets.Target(ctx, id.String())
+		if errors.Is(err, clients.ErrNoSuchTarget) {
+			return nil, &BadRequest{"qits-system knows no target " + id.String()}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrUpstream, err)
+		}
+		tid := id.String()
+		if t.ID != "" {
+			tid = t.ID
+		}
+		target = &tid
+	}
+
+	secret, err := New(req.Kind, s.random())
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	row, err := s.Queries.InsertToken(ctx, store.InsertTokenParams{
+		ID:          ids.New().String(),
+		Kind:        req.Kind,
+		TokenHash:   Hash(secret),
+		Label:       label,
+		OwnerUserID: owner,
+		TargetID:    target,
+		MintedBy:    caller.Subject,
+		MintedAt:    now,
+		ExpiresAt:   now.Add(ttl),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("the token could not be stored: %w", err)
+	}
+	base := s.Config.PublicBase
+	return &Minted{
+		Token:     row,
+		State:     StateOf(row, now),
+		Secret:    secret,
+		PageURL:   base + "/#t=" + secret,
+		RedeemURL: base + "/redeem",
+		Line:      Line(base, req.Kind, secret),
+	}, nil
+}
+
+// Line is the ready-made command a mint answers: for a TARGET the root line
+// that carries the token in the environment, for the others the plain one
+// that asks for it.
+func Line(base, kind, token string) string {
+	if kind == Target {
+		return "curl -fsSL " + base + " | sudo env QITS_ONBOARDING_TOKEN=" + token + " sh"
+	}
+	return "curl -fsSL " + base + " | sh"
+}
+
+// ListFilter narrows List; empty fields do not filter.
+type ListFilter struct {
+	State string
+	Kind  string
+	Limit int
+}
+
+// List reads the tokens, newest first, each with its state.
+func (s *Service) List(ctx context.Context, f ListFilter) ([]store.ObToken, time.Time, error) {
+	now := s.now()
+	rows, err := s.Queries.ListTokens(ctx, store.ListTokensParams{
+		Kind: optional(f.Kind), State: optional(f.State), Now: now, MaxRows: int32(f.Limit),
+	})
+	return rows, now, err
+}
+
+// Revoke revokes the token id, by caller: only an ACTIVE one, else
+// *NotActive. ErrNotFound for an id the service does not know. Audited.
+func (s *Service) Revoke(ctx context.Context, caller Caller, id string) (store.ObToken, time.Time, error) {
+	entry := audit.Entry{Actor: caller.Subject, Roles: caller.Roles, Operation: audit.Revoke}
+	now := s.now()
+	row, err := s.revoke(ctx, caller, id, now)
+	if row.ID != "" {
+		entry.TokenID, entry.Kind, entry.TokenHint = row.ID, row.Kind, audit.HintOfHash(row.TokenHash)
+	}
+	var na *NotActive
+	switch {
+	case err == nil:
+		entry.Outcome = audit.OK
+	case errors.Is(err, ErrNotFound):
+		entry.Outcome, entry.Reason = audit.Refused, audit.ReasonUnknown
+	case errors.As(err, &na):
+		entry.Outcome, entry.Reason = audit.Refused, reasonOf(na.State)
+	default:
+		entry.Outcome, entry.Detail = audit.Failed, err.Error()
+	}
+	s.Audit.Record(ctx, entry)
+	return row, now, err
+}
+
+func (s *Service) revoke(ctx context.Context, caller Caller, id string, now time.Time) (store.ObToken, error) {
+	parsed, err := ids.Parse(id)
+	if err != nil {
+		return store.ObToken{}, ErrNotFound
+	}
+	by := caller.Subject
+	row, err := s.Queries.RevokeActiveToken(ctx, store.RevokeActiveTokenParams{Now: now, RevokedBy: &by, ID: parsed.String()})
+	if err == nil {
+		return row, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return store.ObToken{}, err
+	}
+	row, err = s.Queries.GetToken(ctx, parsed.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.ObToken{}, ErrNotFound
+	}
+	if err != nil {
+		return store.ObToken{}, err
+	}
+	return row, &NotActive{State: StateOf(row, now)}
+}
+
+func reasonOf(state string) string {
+	switch state {
+	case Redeemed:
+		return audit.ReasonUsed
+	case Expired:
+		return audit.ReasonExpired
+	case Revoked:
+		return audit.ReasonRevoked
+	}
+	return ""
+}
+
+func fmtDuration(d time.Duration) string {
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", d/time.Hour)
+	}
+	return d.String()
+}
+
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}

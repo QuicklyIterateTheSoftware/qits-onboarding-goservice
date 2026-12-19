@@ -15,3 +15,9 @@ node_modules/
 
 # Logs
 *.log
+
+# Go service: reports, SBOM, coverage and the binary.
+.qits-reports/
+.sbom/
+*.out
+/qits-onboarding-goservice

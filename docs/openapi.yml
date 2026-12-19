@@ -1,0 +1,348 @@
+# qits-onboarding's API, written by hand and held to the routes by the
+# contracts suite (internal/contracts TestOpenAPI). Published as
+# @apidocs/qits-onboarding and served at /onboarding/q/openapi.
+---
+openapi: 3.1.0
+info:
+  title: qits-onboarding
+  description: >-
+    One-time onboarding tokens: minted for a PERSON, a DEVICE, a WORKSTATION or a
+    TARGET, redeemed once on the public page for a tunnel. A token is
+    qits_onb_<k>_<base64url of 32 bytes>, k the kind letter (p, d, w, t); only its
+    sha256 is stored and it is answered once, by the mint. Every mint and revoke
+    is audited.
+  version: "1"
+components:
+  securitySchemes:
+    SecurityScheme:
+      type: openIdConnect
+      openIdConnectUrl: http://dev-qits-idp:8080/idp/.well-known/openid-configuration
+      description: Authentication
+  schemas:
+    Instant:
+      type: string
+      format: date-time
+      examples:
+      - 2022-03-10T16:15:50Z
+    Kind:
+      type: string
+      enum: [PERSON, DEVICE, WORKSTATION, TARGET]
+    State:
+      type: string
+      description: "Derived, never stored: REVOKED if revoked, else REDEEMED if redeemed, else EXPIRED once expiresAt has passed, else ACTIVE"
+      enum: [ACTIVE, REDEEMED, EXPIRED, REVOKED]
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: "bad-request, upstream, not-active, not-found or internal"
+        detail:
+          type: string
+    MintTokenRequest:
+      type: object
+      required: [kind, label]
+      properties:
+        kind:
+          $ref: "#/components/schemas/Kind"
+        label:
+          type: string
+          minLength: 1
+          maxLength: 64
+        ttl:
+          type: string
+          description: "A Go duration from 1h to QITS_ONBOARDING_MAX_TTL (168h); QITS_ONBOARDING_DEFAULT_TTL (24h) when absent"
+          examples:
+          - 24h
+        targetId:
+          type: string
+          format: uuid
+          description: "TARGET only, and required there: a target qits-system knows"
+        ownerUserId:
+          type: string
+          description: "DEVICE and WORKSTATION only: whom the token is for. An admin may set it; a service client must"
+    MintedToken:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/Kind"
+        label:
+          type: string
+        state:
+          $ref: "#/components/schemas/State"
+        expiresAt:
+          $ref: "#/components/schemas/Instant"
+        token:
+          type: string
+          description: "The token, answered here only: qits_onb_<p|d|w|t>_ and 43 base64url characters"
+        pageUrl:
+          type: string
+          description: "<public base>/#t=<token>: the page, the token in the fragment"
+        redeemUrl:
+          type: string
+          description: "<public base>/redeem"
+        line:
+          type: string
+          description: "The ready-made command: for a TARGET `curl -fsSL <base> | sudo env QITS_ONBOARDING_TOKEN=<token> sh`, else `curl -fsSL <base> | sh`"
+    OnboardingToken:
+      type: object
+      description: A token as lists show it, never the token nor its hash
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/Kind"
+        label:
+          type: string
+        state:
+          $ref: "#/components/schemas/State"
+        ownerUserId:
+          type: [string, "null"]
+          description: "DEVICE, WORKSTATION: the owner; PERSON: the sponsor"
+        targetId:
+          type: [string, "null"]
+          format: uuid
+        mintedBy:
+          type: string
+        mintedAt:
+          $ref: "#/components/schemas/Instant"
+        expiresAt:
+          $ref: "#/components/schemas/Instant"
+        redeemedAt:
+          type: [string, "null"]
+          format: date-time
+        peerId:
+          type: [string, "null"]
+          format: uuid
+        peerName:
+          type: [string, "null"]
+        adoptedUserId:
+          type: [string, "null"]
+        revokedAt:
+          type: [string, "null"]
+          format: date-time
+    OnboardingTokenList:
+      type: object
+      properties:
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/OnboardingToken"
+    AuditEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        at:
+          $ref: "#/components/schemas/Instant"
+        actor:
+          type: string
+          description: "The caller's sub or client id; public for a redeem"
+        roles:
+          type: array
+          items:
+            type: string
+        operation:
+          type: string
+          enum: [MINT, REVOKE, REDEEM, ADOPT]
+        tokenId:
+          type: [string, "null"]
+          format: uuid
+        tokenHint:
+          type: [string, "null"]
+          description: "The first 12 hex characters of sha256(token)"
+        kind:
+          type: [string, "null"]
+        outcome:
+          type: string
+          enum: [OK, REFUSED, FAILED]
+        reason:
+          type: [string, "null"]
+          description: "unknown, used, expired, revoked, bad-request, name-taken, no-edge or upstream"
+        peerId:
+          type: [string, "null"]
+          format: uuid
+        detail:
+          type: [string, "null"]
+    AuditEntryList:
+      type: object
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+paths:
+  /onboarding/api/tokens:
+    post:
+      summary: Mint a one-time onboarding token
+      description: >-
+        PERSON: sponsored by the caller, who must be a person. DEVICE, WORKSTATION:
+        owned by the caller, or by ownerUserId (an admin may set it, a service client
+        must). TARGET: for targetId, which qits-system must know. Audited as MINT.
+      operationId: mintToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MintTokenRequest"
+      responses:
+        "201":
+          description: The token, shown this once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MintedToken"
+        "400":
+          description: "bad-request: a rule is broken (kind, label, ttl bounds, owner rules, a target qits-system does not know); detail says which"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+        "502":
+          description: "upstream: qits-system could not say whether the target exists"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+      tags:
+      - Onboarding Tokens
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:system
+    get:
+      summary: List onboarding tokens, newest first
+      operationId: listTokens
+      parameters:
+      - name: state
+        in: query
+        schema:
+          $ref: "#/components/schemas/State"
+      - name: kind
+        in: query
+        schema:
+          $ref: "#/components/schemas/Kind"
+      - name: limit
+        in: query
+        description: "1 to 1000, default 100"
+        schema:
+          type: integer
+          format: int32
+      responses:
+        "200":
+          description: The tokens
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnboardingTokenList"
+        "400":
+          description: "bad-request: an unknown state or kind, or a limit out of range"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Onboarding Tokens
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:agent
+        - qits:system
+  /onboarding/api/tokens/{id}:
+    delete:
+      summary: Revoke an ACTIVE onboarding token
+      description: >-
+        A redeemed token's peer is revoked in qits-network-access, not here. Audited
+        as REVOKE.
+      operationId: revokeToken
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          description: The token as it now is
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OnboardingToken"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+        "404":
+          description: "not-found: no token with this id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "not-active: the token is REDEEMED, EXPIRED or REVOKED"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+      tags:
+      - Onboarding Tokens
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:system
+  /onboarding/api/audit:
+    get:
+      summary: Read the audit, newest first
+      operationId: listAudit
+      parameters:
+      - name: tokenId
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        description: "1 to 1000, default 100"
+        schema:
+          type: integer
+          format: int32
+      responses:
+        "200":
+          description: The audit entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditEntryList"
+        "400":
+          description: "bad-request: a tokenId that is no UUID, or a limit out of range"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Onboarding Audit
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:agent
+        - qits:system

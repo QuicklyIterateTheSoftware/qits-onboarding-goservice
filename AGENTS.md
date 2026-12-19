@@ -22,4 +22,3 @@ Go service implementing `qits-onboarding` (epic qits-2749). Read README.md first
 - **SQLC**: regenerate `internal/store/*.go` with `sqlc generate` whenever `migrations/`
   or `internal/store/queries/` changes, and commit it. Migrations are `V000N__<name>.sql`
   and never edited once released.
-- `/workspace` rules of the wrapper apply; scratch work goes elsewhere.

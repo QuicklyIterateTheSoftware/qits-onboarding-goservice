@@ -39,6 +39,11 @@ const (
 	ReasonNameTaken  = "name-taken"
 	ReasonNoEdge     = "no-edge"
 	ReasonUpstream   = "upstream"
+	// An ADOPT that can never succeed (internal/adopt): the peer is no
+	// longer an active enrolled device, or qits-idp knows no such register
+	// token. ReasonNameTaken there is the new user holding the peer's name.
+	ReasonPeerGone          = "peer-gone"
+	ReasonRegisterTokenGone = "register-token-gone"
 )
 
 // Entry is one audited call.

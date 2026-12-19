@@ -107,6 +107,406 @@
       },
       "transport": "http",
       "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-idp-service",
+            "operationId": "getRegisterToken"
+          },
+          "qits-trigger": {
+            "app": "qits-onboarding-goservice",
+            "kind": "schedule",
+            "schedule": "the PERSON hand-over, every 60 s (internal/adopt)"
+          }
+        }
+      },
+      "description": "the PERSON hand-over, every 60 s (internal/adopt): getRegisterToken (a person registered)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a register token a person registered with",
+          "params": {
+            "authorization": "Bearer contract.onboarding.bearer",
+            "callerClientId": "dev-qits-onboarding",
+            "id": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/idp/api/register-tokens/${id}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract.onboarding.bearer"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/idp/api/register-tokens/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "createdUserId": "00000000-0000-4000-8000-000000000002",
+            "id": "00000000-0000-4000-8000-000000000001"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.createdUserId": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-idp-service",
+            "operationId": "getRegisterToken"
+          },
+          "qits-trigger": {
+            "app": "qits-onboarding-goservice",
+            "kind": "schedule",
+            "schedule": "the PERSON hand-over, every 60 s (internal/adopt)"
+          }
+        }
+      },
+      "description": "the PERSON hand-over, every 60 s (internal/adopt): getRegisterToken (nobody registered yet)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a register token qits-onboarding minted",
+          "params": {
+            "authorization": "Bearer contract.onboarding.bearer",
+            "callerClientId": "dev-qits-onboarding",
+            "id": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/idp/api/register-tokens/${id}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract.onboarding.bearer"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/idp/api/register-tokens/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "createdUserId": null,
+            "id": "00000000-0000-4000-8000-000000000001"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-idp-service",
+            "operationId": "getRegisterToken"
+          },
+          "qits-trigger": {
+            "app": "qits-onboarding-goservice",
+            "kind": "schedule",
+            "schedule": "the PERSON hand-over, every 60 s (internal/adopt)"
+          }
+        }
+      },
+      "description": "the PERSON hand-over, every 60 s (internal/adopt): getRegisterToken (qits-idp forgot it)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "no register token with the given id",
+          "params": {
+            "authorization": "Bearer contract.onboarding.bearer",
+            "callerClientId": "dev-qits-onboarding",
+            "id": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/idp/api/register-tokens/${id}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract.onboarding.bearer"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/idp/api/register-tokens/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "error": "not_found"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 404
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-idp-service",
+            "operationId": "getRegisterToken"
+          },
+          "qits-trigger": {
+            "app": "qits-onboarding-goservice",
+            "kind": "schedule",
+            "schedule": "the PERSON hand-over, every 60 s (internal/adopt)"
+          }
+        }
+      },
+      "description": "the PERSON hand-over, every 60 s (internal/adopt): getRegisterToken (the wrong client)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service client that is not qits-onboarding, calling with its bearer",
+          "params": {
+            "authorization": "Bearer contract.test-broad.bearer",
+            "callerClientId": "test-broad",
+            "id": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/idp/api/register-tokens/${id}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract.test-broad.bearer"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/idp/api/register-tokens/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "status": 403
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
     }
   ],
   "metadata": {

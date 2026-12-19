@@ -9,9 +9,9 @@ page or with the one-line script, for a WireGuard tunnel.
 - Host `onboarding.qits.<domain>`, routes `/onboarding`, database `qits_onboarding`.
 - Go, module `qits.wohlben.eu/qits-onboarding-goservice`, on Postgres with sqlc
   (pgx/v5) and the qits-integrations-golib parts every Go service uses.
-- The private side (qits-4238) and the public side on qits-public, at
-  `https://public.qits.<domain>/onboarding` (qits-4239). The PERSON hand-over
-  comes with qits-4240.
+- The private side (qits-4238), the public side on qits-public, at
+  `https://public.qits.<domain>/onboarding` (qits-4239), and the PERSON
+  hand-over (qits-4240).
 
 ## Tokens
 
@@ -21,7 +21,7 @@ no network call:
 
 | Kind | Letter | Owner | What redeeming it does |
 |---|---|---|---|
-| `PERSON` | `p` | the sponsor: the minting admin | a tunnel, then a registration with qits-idp (qits-4240) |
+| `PERSON` | `p` | the sponsor: the minting admin, until the hand-over | a tunnel, then a registration with qits-idp; the peer then goes to the new user |
 | `DEVICE` | `d` | the caller, or `ownerUserId` | a tunnel for a phone or tablet |
 | `WORKSTATION` | `w` | the caller, or `ownerUserId` | a tunnel for a workstation |
 | `TARGET` | `t` | none: `targetId`, a target qits-system knows | the node tunnel and the qits-system install |
@@ -157,9 +157,42 @@ an argument or prints it. It dispatches on the kind letter:
 in memory; a failed refresh keeps the last good copy. Readiness waits for the
 first fetch at most 30 s. No public request causes a fetch.
 
+## The PERSON hand-over
+
+A PERSON's peer is enrolled for the sponsor at the redeem, because the person has
+no user yet. `internal/adopt` hands it to the person once they have registered
+with the register token the redeem minted. One loop, every 60 s, started with
+the service and stopped before it shuts down. A pass works only while it holds
+`pg_try_advisory_lock(0x7169747361646f70)` (`adopt.LockKey`, "qitsadop") on its
+own connection, so with several replicas one works and the others skip the pass.
+It reads the rows where `kind = 'PERSON'`, `redeemed_at` is set and within the
+last 30 days, `adopted_at` and `revoked_at` are null, and a register token and a
+peer are recorded (at most 100, oldest first), and for each:
+
+1. qits-idp `GET /idp/api/register-tokens/{register_token_id}` → `{id, createdAt,
+   consumedAt, createdUserId}`. While `createdUserId` is null nobody has
+   registered: the row is left for the next pass.
+2. qits-network-access `POST /network-access/api/enrollments/{peer_id}/owner`
+   `{ownerUserId: createdUserId}`.
+
+Both calls carry the service's own bearer.
+
+| Answer | What the row gets |
+|---|---|
+| 200 | `adopted_user_id` and `adopted_at`; audit `ADOPT OK` |
+| 409 `{"error":"not-enrolled"}`: the peer was revoked | `adopted_at`, no user; audit `ADOPT FAILED`, reason `peer-gone`; never tried again |
+| 409 `{"error":"taken"}`: the new user already holds an active peer of that name | `adopted_at`, no user; audit `ADOPT FAILED`, reason `name-taken`, and a WARN line; never tried again. The peer stays the sponsor's: a person renames one of the two and hands it over in qits-network-access |
+| qits-idp 404 `{"error":"not_found"}`: no such register token | `adopted_at`, no user; audit `ADOPT FAILED`, reason `register-token-gone` |
+| anything else (a peer out of reach, a 5xx, a 403) | nothing: a WARN line, tried again on the next pass, no audit row |
+
+The audit's actor is the service's client id (`QITS_RESOURCE_IDP_CLIENT_ID`,
+`dev-qits-onboarding`), else `adopt`; the OK row's detail names the new owner.
+A row redeemed more than 30 days ago is no longer followed.
+
 ## Audit
 
-Every mint, revoke and redeem, refused or failed ones too, writes one `ob_audit` row
+Every mint, revoke and redeem, refused or failed ones too, and every hand-over
+that ends (above), writes one `ob_audit` row
 (actor, roles, operation, token id, outcome, reason) and one log line with
 `token_id`, `kind`, `actor` and `outcome`. `token_hint`, the first 12 hex
 characters of the token's sha256, names a token without being it. A row that
@@ -263,9 +296,10 @@ QITS_GOLDEN_UPDATE=true go test ./internal/contracts/...
 ## Layout
 
 ```
-main.go                     config → auth.FromEnv → telemetry → db.OpenFromEnv → db.Migrate → tlsserve.Serve, publicclaim.Serve
+main.go                     config → auth.FromEnv → telemetry → db.OpenFromEnv → db.Migrate → adopt.Run, tlsserve.Serve, publicclaim.Serve
 internal/config             the environment above
 internal/tokens             the domain: mint, list, revoke, redeem, the token form and derived state
+internal/adopt              the PERSON hand-over loop
 internal/public             the public mux: script, page, redeem, node helper (static/ embedded)
 internal/audit              ob_audit rows and log lines
 internal/api                /onboarding/api handlers, /onboarding/q health and openapi

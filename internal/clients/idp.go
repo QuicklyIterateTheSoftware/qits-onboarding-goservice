@@ -69,3 +69,61 @@ func (i *Idp) MintRegisterToken(ctx context.Context) (*RegisterToken, error) {
 	}
 	return &t, nil
 }
+
+// ErrNoSuchRegisterToken is qits-idp's 404 {"error":"not_found"} for a
+// register token id: it will never be consumed.
+var ErrNoSuchRegisterToken = errors.New("qits-idp knows no such register token")
+
+// RegisterTokenState is what qits-idp tells of a register token it minted for
+// this service: CreatedUserID is the user who registered with it, nil until
+// somebody has.
+type RegisterTokenState struct {
+	ID            string  `json:"id"`
+	CreatedAt     string  `json:"createdAt"`
+	ConsumedAt    *string `json:"consumedAt"`
+	CreatedUserID *string `json:"createdUserId"`
+}
+
+// RegisterToken reads the register token id: GET /idp/api/register-tokens/{id},
+// which admits this service's own client. ErrNoSuchRegisterToken for qits-idp's
+// 404; any other failure is an error naming it.
+func (i *Idp) RegisterToken(ctx context.Context, id string) (*RegisterTokenState, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, i.BaseURL+"/api/register-tokens/"+url.PathEscape(id), nil)
+	if err != nil {
+		return nil, fmt.Errorf("qits-idp could not be asked for the register token: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	res, err := i.HTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("qits-idp could not be asked for the register token: %w", err)
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("qits-idp's answer for the register token could not be read: %w", err)
+	}
+	if res.StatusCode == http.StatusNotFound {
+		// Only qits-idp's own refusal: a 404 of something in between (a
+		// wrong address) is a failure to retry, not a token that is gone.
+		var r struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &r) == nil && r.Error == "not_found" {
+			return nil, ErrNoSuchRegisterToken
+		}
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("qits-idp answered %d when asked for the register token", res.StatusCode)
+	}
+	var s RegisterTokenState
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, errors.New("qits-idp's answer for the register token is not JSON")
+	}
+	if s.ID == "" {
+		return nil, errors.New("qits-idp's answer for the register token names no id")
+	}
+	if s.CreatedUserID != nil && *s.CreatedUserID == "" {
+		s.CreatedUserID = nil
+	}
+	return &s, nil
+}

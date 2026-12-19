@@ -35,3 +35,25 @@ UPDATE ob_token SET redeemed_at = @now::timestamptz, peer_id = @peer_id, peer_na
                     register_token_id = sqlc.narg('register_token_id')
 WHERE id = @id AND redeemed_at IS NULL AND revoked_at IS NULL
 RETURNING *;
+
+-- name: ListAdoptable :many
+-- The PERSON hand-over's work (internal/adopt): redeemed PERSON tokens whose
+-- register token is not yet followed through, neither revoked nor older than
+-- @since (the 30-day window), oldest first.
+SELECT * FROM ob_token
+WHERE kind = 'PERSON'
+  AND redeemed_at IS NOT NULL
+  AND adopted_at IS NULL
+  AND revoked_at IS NULL
+  AND redeemed_at > @since::timestamptz
+  AND register_token_id IS NOT NULL
+  AND peer_id IS NOT NULL
+ORDER BY redeemed_at, id
+LIMIT @max_rows;
+
+-- name: MarkAdopted :one
+-- Ends the hand-over of a PERSON token: adopted_user_id is the user who
+-- registered, null when the peer could not be handed over (the audit says why).
+UPDATE ob_token SET adopted_at = @now::timestamptz, adopted_user_id = sqlc.narg('adopted_user_id')
+WHERE id = @id AND adopted_at IS NULL
+RETURNING *;

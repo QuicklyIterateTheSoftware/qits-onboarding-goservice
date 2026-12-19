@@ -34,6 +34,7 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/health"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/adopt"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/api"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
@@ -95,6 +96,11 @@ type Idp struct {
 	mu        sync.Mutex
 	down      bool
 	registers []string // the Authorization of each register token mint
+	// minted are the register tokens minted or added, by id: the user who
+	// registered with each, "" while nobody has.
+	minted    map[string]string
+	readsDown bool
+	reads     []string // the Authorization of each register token read
 }
 
 // RegisterToken is the register token the fake qits-idp mints, every time.
@@ -110,7 +116,27 @@ func (i *Idp) RegisterTokenMints() []string {
 	return append([]string(nil), i.registers...)
 }
 
-func (i *Idp) reset() { i.mu.Lock(); i.down, i.registers = false, nil; i.mu.Unlock() }
+// AddRegisterToken makes the fake know the register token id, unconsumed.
+func (i *Idp) AddRegisterToken(id string) { i.mu.Lock(); i.minted[id] = ""; i.mu.Unlock() }
+
+// Register makes user the one who registered with the register token id.
+func (i *Idp) Register(id, user string) { i.mu.Lock(); i.minted[id] = user; i.mu.Unlock() }
+
+// RegisterTokenReadsDown makes the register token read answer 503.
+func (i *Idp) RegisterTokenReadsDown(down bool) { i.mu.Lock(); i.readsDown = down; i.mu.Unlock() }
+
+// RegisterTokenReads are the Authorization headers of the reads so far.
+func (i *Idp) RegisterTokenReads() []string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return append([]string(nil), i.reads...)
+}
+
+func (i *Idp) reset() {
+	i.mu.Lock()
+	i.down, i.registers, i.minted, i.readsDown, i.reads = false, nil, map[string]string{}, false, nil
+	i.mu.Unlock()
+}
 
 // NewIdp starts a fake qits-idp for t.
 func NewIdp(t testing.TB) *Idp {
@@ -119,7 +145,7 @@ func NewIdp(t testing.TB) *Idp {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idp := &Idp{key: key}
+	idp := &Idp{key: key, minted: map[string]string{}}
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -143,9 +169,34 @@ func NewIdp(t testing.TB) *Idp {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
 		}
+		id := ids.New().String()
+		idp.AddRegisterToken(id)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": ids.New().String(), "token": RegisterToken, "createdAt": time.Now().UTC().Format(time.RFC3339)})
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "token": RegisterToken, "createdAt": time.Now().UTC().Format(time.RFC3339)})
+	})
+	// The read as qits-idp's golden masters record it (qits-4230).
+	mux.HandleFunc("GET /idp/api/register-tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
+		idp.mu.Lock()
+		idp.reads = append(idp.reads, r.Header.Get("Authorization"))
+		user, ok := idp.minted[r.PathValue("id")]
+		down := idp.readsDown
+		idp.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case down:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"unavailable"}`))
+		case !ok:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not_found","error_description":"no such register token"}`))
+		default:
+			out := map[string]any{"id": r.PathValue("id"), "createdAt": "2026-01-01T00:00:00Z", "consumedAt": nil, "createdUserId": nil}
+			if user != "" {
+				out["consumedAt"], out["createdUserId"] = "2026-01-01T00:00:01Z", user
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		}
 	})
 	return idp
 }
@@ -265,8 +316,10 @@ type Env struct {
 	ContractURL string
 	Config      config.Config
 
-	logMu sync.Mutex
-	logs  bytes.Buffer
+	logMu    sync.Mutex
+	logs     bytes.Buffer
+	log      *slog.Logger
+	recorder *audit.Recorder
 }
 
 // Start boots the service on a fresh database.
@@ -282,6 +335,7 @@ func Start(t *testing.T) *Env {
 	env.Config = cfg
 	log := slog.New(slog.NewJSONHandler(lockedWriter{env}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	recorder := &audit.Recorder{Queries: env.Queries, Log: log}
+	env.log, env.recorder = log, recorder
 	bearer := staticToken(ServiceBearer)
 	env.Tokens = &tokens.Service{Queries: env.Queries, Audit: recorder, Config: cfg, Random: env.Random,
 		Targets:   clients.NewSystem(cfg.SystemURL, bearer),
@@ -315,6 +369,25 @@ func Start(t *testing.T) *Env {
 		*s.url = srv.URL
 	}
 	return env
+}
+
+// AdoptActor is the audit's actor of the harness's hand-over.
+const AdoptActor = "dev-qits-onboarding"
+
+// Adopter is a fresh PERSON hand-over loop on the harness's database and
+// fakes, its calls carrying ServiceBearer; Interval is short, for Run.
+func (e *Env) Adopter() *adopt.Adopter {
+	bearer := staticToken(ServiceBearer)
+	return &adopt.Adopter{
+		Pool:      e.Pool,
+		Queries:   e.Queries,
+		Registers: clients.NewIdp(e.Config.IdpURL, bearer),
+		Owners:    clients.NewNetworkAccess(e.Config.NetworkAccessURL, bearer),
+		Audit:     e.recorder,
+		Log:       e.log,
+		Actor:     AdoptActor,
+		Interval:  20 * time.Millisecond,
+	}
 }
 
 // Domain is the harness's QITS_DOMAIN; PublicBase follows from it.

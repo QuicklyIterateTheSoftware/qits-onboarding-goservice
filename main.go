@@ -3,7 +3,8 @@
 // target, minted, listed and revoked on the private API under
 // /onboarding/api, and redeemed for a tunnel on qits-public under
 // /onboarding (the page, the one-line script, the redeem and the node
-// helper), every call audited in ob_audit.
+// helper), a redeemed PERSON token's peer handed to the user who registered
+// with it (internal/adopt), every call audited in ob_audit.
 package main
 
 import (
@@ -28,6 +29,7 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
 	"qits.wohlben.eu/qits-integrations-golib/tlsserve"
 	"qits.wohlben.eu/qits-integrations-golib/trust"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/adopt"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/api"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
@@ -97,6 +99,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	queries := store.New(pool)
 	recorder := &audit.Recorder{Queries: queries, Log: log}
 	networkAccess := clients.NewNetworkAccess(cfg.NetworkAccessURL, tokenSource)
+	idp := clients.NewIdp(cfg.IdpURL, tokenSource)
 	service := &tokens.Service{
 		Queries:   queries,
 		Audit:     recorder,
@@ -104,8 +107,22 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Config:    cfg,
 		Pool:      pool,
 		Tunnels:   networkAccess,
-		Registers: clients.NewIdp(cfg.IdpURL, tokenSource),
+		Registers: idp,
 	}
+
+	// The PERSON hand-over: every 60 s, on one replica at a time, a redeemed
+	// PERSON token's peer goes to the user who registered with its register
+	// token (internal/adopt). It stops, and is waited for, before
+	// the pool closes.
+	adopter := &adopt.Adopter{Pool: pool, Queries: queries, Registers: idp, Owners: networkAccess,
+		Audit: recorder, Log: log, Actor: adopt.DefaultActor}
+	if creds != nil && creds.ClientID != "" {
+		adopter.Actor = creds.ClientID
+	}
+	adoptCtx, stopAdopt := context.WithCancel(ctx)
+	adopted := make(chan struct{})
+	go func() { defer close(adopted); adopter.Run(adoptCtx) }()
+	defer func() { stopAdopt(); <-adopted }()
 
 	// The node helper, fetched from network-access at boot and hourly, and
 	// served to the public from memory (internal/public).

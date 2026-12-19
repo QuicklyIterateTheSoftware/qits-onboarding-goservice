@@ -27,6 +27,9 @@ var (
 	ErrNoEdge = errors.New("network-access: no edge has reported itself")
 	// ErrRefused is a 400 or 403: network-access refused the request itself.
 	ErrRefused = errors.New("network-access refused the request")
+	// ErrNotEnrolled is a hand-over's 409 {"error":"not-enrolled"}: the peer
+	// is no ACTIVE device this service enrolled (revoked, or unknown).
+	ErrNotEnrolled = errors.New("network-access: the peer is no active enrolled device")
 )
 
 // noEdgeMessage is the message of network-access's refusal when no edge has
@@ -43,8 +46,8 @@ type Tunnel struct {
 	Edge     json.RawMessage `json:"edge"`
 }
 
-// NetworkAccess is the client of network-access's enrollment, node join,
-// peer revoke and node helper doors.
+// NetworkAccess is the client of network-access's enrollment, hand-over,
+// node join, peer revoke and node helper doors.
 type NetworkAccess struct {
 	// BaseURL is network-access with its path prefix:
 	// https://network-access.qits.<domain>/network-access.
@@ -128,6 +131,37 @@ func (n *NetworkAccess) Revoke(ctx context.Context, peerID string) error {
 		return fmt.Errorf("network-access answered %d to the peer's revoke", res.StatusCode)
 	}
 	return nil
+}
+
+// HandOver makes owner the owner of the peer this service enrolled:
+// POST /api/enrollments/{peerId}/owner {ownerUserId}. ErrNotEnrolled for a
+// peer that is gone, ErrTaken (409 {"error":"taken"}) when the new owner
+// already holds an active peer of that name, ErrRefused for a 400 or 403;
+// any other failure is an error naming it. Each carries network-access's
+// message.
+func (n *NetworkAccess) HandOver(ctx context.Context, peerID, owner string) error {
+	payload, _ := json.Marshal(map[string]string{"ownerUserId": owner})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.BaseURL+"/api/enrollments/"+url.PathEscape(peerID)+"/owner", bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("network-access could not be asked to hand the peer over: %w", err)
+	}
+	status, raw, err := n.sendJSON(req)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusOK {
+		return nil
+	}
+	var r refusal
+	_ = json.Unmarshal(raw, &r)
+	if status == http.StatusConflict && r.Error == "not-enrolled" {
+		return fmt.Errorf("%w: %s", ErrNotEnrolled, strings.TrimSpace(r.Message))
+	}
+	if status == http.StatusConflict && r.Error != "taken" {
+		// A 409 this service does not know: no reason to give up on the row.
+		return fmt.Errorf("network-access answered 409 %q to the hand-over: %s", r.Error, strings.TrimSpace(r.Message))
+	}
+	return classify("the hand-over", status, raw)
 }
 
 // MaxHelperBytes bounds the node helper read into memory.

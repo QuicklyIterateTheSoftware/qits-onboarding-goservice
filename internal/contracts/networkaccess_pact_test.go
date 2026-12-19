@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/pact-foundation/pact-go/v2/consumer"
@@ -35,6 +36,8 @@ const (
 	joinKey            = "AAAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc="
 	firstID            = "00000000-0000-4000-8000-000000000001"
 	helperStandIn      = "qits-node-tunnel stand-in for the suite\n"
+	enrolledPeer       = "00000000-0000-4000-8000-000000000002"
+	newOwner           = "8d2e3f4a-5b6c-4d7e-9f80-a1b2c3d4e5f6"
 	networkAccessSites = "internal/clients.NetworkAccess."
 
 	uuidRegex = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
@@ -47,6 +50,7 @@ var (
 	naBearer = matchers.Term("Bearer a-contract-test-bearer", `^Bearer .+$`)
 	jsonType = matchers.Term("application/json", "application/json.*")
 	redeem   = contracts.OnOperation("redeemToken")
+	handOver = contracts.OnSchedule("the PERSON hand-over, every 60 s (internal/adopt)")
 )
 
 func naClient(base string) *clients.NetworkAccess {
@@ -92,9 +96,26 @@ func wantErr(err, want error) error {
 	return nil
 }
 
+// handOverExchange is POST /enrollments/{peerId}/owner {ownerUserId}
+// answering status with body.
+func handOverExchange(peerID string, status int, body map[string]any) func(*consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
+	return func(i *consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
+		path := matchers.FromProviderState("/network-access/api/enrollments/${peerId}/owner", "/network-access/api/enrollments/"+peerID+"/owner")
+		return i.WithRequestPathMatcher("POST", path, func(b *consumer.V4RequestBuilder) {
+			b.Header("Authorization", naBearer)
+			b.Header("Content-Type", matchers.S("application/json"))
+			b.JSONBody(map[string]any{"ownerUserId": matchers.Like(newOwner)})
+		}).WillRespondWith(status, func(b *consumer.V4ResponseBuilder) {
+			b.Header("Content-Type", jsonType)
+			b.JSONBody(body)
+		})
+	}
+}
+
 // networkAccessPact is everything this service asks qits-network-access:
 // the redeem's enrollment (and its two refusals), the node join, the revoke
-// of a peer whose redeem failed, and the node helper it serves to the public.
+// of a peer whose redeem failed, the PERSON hand-over (and its peer-gone
+// refusal) and the node helper it serves to the public.
 func networkAccessPact() contracts.ConsumerPact {
 	refusal := func(status int, code string) func(*consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
 		return func(i *consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
@@ -181,6 +202,33 @@ func networkAccessPact() contracts.ConsumerPact {
 			},
 		},
 		{
+			// The answer is the peer; the hand-over reads only the status.
+			Trigger: handOver, State: anEnrolledDevice, OperationID: "handOverPeer",
+			Params: map[string]any{"ownerUserId": firstID, "peerId": enrolledPeer, "publicKey": enrollKey},
+			Client: networkAccessSites + "HandOver",
+			Exchange: handOverExchange(enrolledPeer, 200, map[string]any{
+				"id":          matchers.Term(enrolledPeer, uuidRegex),
+				"ownerUserId": matchers.Like(newOwner),
+			}),
+			Call: func(ctx context.Context, base string) error {
+				return naClient(base).HandOver(ctx, enrolledPeer, newOwner)
+			},
+		},
+		{
+			// A plain device peer is no peer this service enrolled: what a
+			// revoked one answers too.
+			Trigger: handOver, State: aDevicePeer, OperationID: "handOverPeer", Variant: "(the peer is gone)",
+			Params: map[string]any{"peerId": firstID},
+			Client: networkAccessSites + "HandOver",
+			Exchange: handOverExchange(firstID, 409, map[string]any{
+				"message": matchers.Like("only an active device qits-onboarding enrolled can be handed over"),
+				"error":   "not-enrolled",
+			}),
+			Call: func(ctx context.Context, base string) error {
+				return wantErr(naClient(base).HandOver(ctx, firstID, newOwner), clients.ErrNotEnrolled)
+			},
+		},
+		{
 			Trigger: contracts.OnSchedule("qits-node-tunnel refresh, at boot and hourly"), State: anAnnouncedEdge,
 			OperationID: "getNodeTunnel",
 			Params:      map[string]any{"publicKey": "AAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc="},
@@ -204,25 +252,66 @@ func networkAccessPact() contracts.ConsumerPact {
 	}}
 }
 
-// idpRegisterTokensPact is the PERSON redeem's register token, built from
-// qits-idp's golden masters (the states qits-4230 added for this service).
+// idpRegisterTokensPact is the PERSON redeem's register token and the
+// hand-over's read of it, built from qits-idp's golden masters (the states
+// qits-4230 added for this service).
 func idpRegisterTokensPact(t *testing.T) contracts.ConsumerPact {
 	gm := contracts.MustReadGoldenMasters(t, idpgoldenmasters.FS, "qits-idp-service")
-	return gm.Pact(t, consumerName, nil, contracts.GoldenRow{
-		Trigger: redeem, State: "qits-onboarding's service client", OperationID: "mintRegisterToken",
-		Client:         "internal/clients.Idp.MintRegisterToken",
-		RequestHeaders: map[string]string{"Authorization": "{authorization}"},
-		Consumes:       []string{"id", "token"},
-		Call: func(ctx context.Context, base string, op contracts.Operation) error {
-			token := op.Params["authorization"]
-			if len(token) > len("Bearer ") {
-				token = token[len("Bearer "):]
-			}
-			rt, err := clients.NewIdp(base+"/idp", bearer(token)).MintRegisterToken(ctx)
-			if err == nil && (rt.ID == "" || rt.Token == "") {
-				err = fmt.Errorf("no register token read: %+v", rt)
+	read := func(state, variant string, consumes []string, check func(*clients.RegisterTokenState, error) error) contracts.GoldenRow {
+		return contracts.GoldenRow{
+			Trigger: handOver, State: state, OperationID: "getRegisterToken", Variant: variant,
+			Client:         "internal/clients.Idp.RegisterToken",
+			RequestHeaders: map[string]string{"Authorization": "{authorization}"},
+			Consumes:       consumes,
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				token := strings.TrimPrefix(op.Params["authorization"], "Bearer ")
+				return check(clients.NewIdp(base+"/idp", bearer(token)).RegisterToken(ctx, op.Params["id"]))
+			},
+		}
+	}
+	// The client tells qits-idp's own 404 by its error code: bound exactly.
+	forgotten := read("no register token with the given id", "(qits-idp forgot it)",
+		[]string{"error"}, func(_ *clients.RegisterTokenState, err error) error {
+			return wantErr(err, clients.ErrNoSuchRegisterToken)
+		})
+	forgotten.Exact = []string{"error"}
+	return gm.Pact(t, consumerName, nil, read("a register token qits-onboarding minted", "(nobody registered yet)",
+		[]string{"id", "createdUserId"}, func(s *clients.RegisterTokenState, err error) error {
+			if err == nil && (s.ID == "" || s.CreatedUserID != nil) {
+				err = fmt.Errorf("an unspent register token reads %+v", s)
 			}
 			return err
-		},
-	})
+		}),
+		read("a register token a person registered with", "(a person registered)",
+			[]string{"id", "createdUserId"}, func(s *clients.RegisterTokenState, err error) error {
+				if err == nil && (s.ID == "" || s.CreatedUserID == nil) {
+					err = fmt.Errorf("a spent register token reads %+v", s)
+				}
+				return err
+			}),
+		forgotten,
+		read("a service client that is not qits-onboarding, calling with its bearer", "(the wrong client)",
+			nil, func(_ *clients.RegisterTokenState, err error) error {
+				if err == nil || errors.Is(err, clients.ErrNoSuchRegisterToken) {
+					return fmt.Errorf("a 403 reads as %v", err)
+				}
+				return nil
+			}),
+		contracts.GoldenRow{
+			Trigger: redeem, State: "qits-onboarding's service client", OperationID: "mintRegisterToken",
+			Client:         "internal/clients.Idp.MintRegisterToken",
+			RequestHeaders: map[string]string{"Authorization": "{authorization}"},
+			Consumes:       []string{"id", "token"},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				token := op.Params["authorization"]
+				if len(token) > len("Bearer ") {
+					token = token[len("Bearer "):]
+				}
+				rt, err := clients.NewIdp(base+"/idp", bearer(token)).MintRegisterToken(ctx)
+				if err == nil && (rt.ID == "" || rt.Token == "") {
+					err = fmt.Errorf("no register token read: %+v", rt)
+				}
+				return err
+			},
+		})
 }

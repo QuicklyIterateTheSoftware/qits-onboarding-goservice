@@ -92,6 +92,65 @@ func (q *Queries) InsertToken(ctx context.Context, arg InsertTokenParams) (ObTok
 	return i, err
 }
 
+const listAdoptable = `-- name: ListAdoptable :many
+SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by FROM ob_token
+WHERE kind = 'PERSON'
+  AND redeemed_at IS NOT NULL
+  AND adopted_at IS NULL
+  AND revoked_at IS NULL
+  AND redeemed_at > $1::timestamptz
+  AND register_token_id IS NOT NULL
+  AND peer_id IS NOT NULL
+ORDER BY redeemed_at, id
+LIMIT $2
+`
+
+type ListAdoptableParams struct {
+	Since   time.Time
+	MaxRows int32
+}
+
+// The PERSON hand-over's work (internal/adopt): redeemed PERSON tokens whose
+// register token is not yet followed through, neither revoked nor older than
+// @since (the 30-day window), oldest first.
+func (q *Queries) ListAdoptable(ctx context.Context, arg ListAdoptableParams) ([]ObToken, error) {
+	rows, err := q.db.Query(ctx, listAdoptable, arg.Since, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ObToken
+	for rows.Next() {
+		var i ObToken
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.TokenHash,
+			&i.Label,
+			&i.OwnerUserID,
+			&i.TargetID,
+			&i.MintedBy,
+			&i.MintedAt,
+			&i.ExpiresAt,
+			&i.RedeemedAt,
+			&i.PeerID,
+			&i.PeerName,
+			&i.RegisterTokenID,
+			&i.AdoptedUserID,
+			&i.AdoptedAt,
+			&i.RevokedAt,
+			&i.RevokedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTokens = `-- name: ListTokens :many
 SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by FROM ob_token
 WHERE ($1::text IS NULL OR kind = $1::text)
@@ -163,6 +222,45 @@ SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_
 // parallel second redeem waits here and then reads it REDEEMED.
 func (q *Queries) LockTokenByHash(ctx context.Context, tokenHash []byte) (ObToken, error) {
 	row := q.db.QueryRow(ctx, lockTokenByHash, tokenHash)
+	var i ObToken
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.TokenHash,
+		&i.Label,
+		&i.OwnerUserID,
+		&i.TargetID,
+		&i.MintedBy,
+		&i.MintedAt,
+		&i.ExpiresAt,
+		&i.RedeemedAt,
+		&i.PeerID,
+		&i.PeerName,
+		&i.RegisterTokenID,
+		&i.AdoptedUserID,
+		&i.AdoptedAt,
+		&i.RevokedAt,
+		&i.RevokedBy,
+	)
+	return i, err
+}
+
+const markAdopted = `-- name: MarkAdopted :one
+UPDATE ob_token SET adopted_at = $1::timestamptz, adopted_user_id = $2
+WHERE id = $3 AND adopted_at IS NULL
+RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by
+`
+
+type MarkAdoptedParams struct {
+	Now           time.Time
+	AdoptedUserID *string
+	ID            string
+}
+
+// Ends the hand-over of a PERSON token: adopted_user_id is the user who
+// registered, null when the peer could not be handed over (the audit says why).
+func (q *Queries) MarkAdopted(ctx context.Context, arg MarkAdoptedParams) (ObToken, error) {
+	row := q.db.QueryRow(ctx, markAdopted, arg.Now, arg.AdoptedUserID, arg.ID)
 	var i ObToken
 	err := row.Scan(
 		&i.ID,

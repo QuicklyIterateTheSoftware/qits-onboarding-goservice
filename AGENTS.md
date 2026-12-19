@@ -19,6 +19,12 @@ Go service implementing `qits-onboarding` (epic qits-2749). Read README.md first
   any failure after the peer exists revokes it. The page sends only `{token, publicKey,
   name}` (TestThePageNeverSendsThePrivateKey), and the script never puts the token in argv
   or output: helpers get it as `QITS_ONBOARDING_TOKEN`.
+- **The PERSON hand-over** (`internal/adopt`) works only while holding the advisory
+  lock `adopt.LockKey` (one replica at a time) and closes a row (`adopted_at`) on OK
+  and on a refusal that cannot pass (peer-gone, name-taken, register-token-gone), with
+  one ADOPT audit row each; a transient failure is a WARN and the next pass retries,
+  never an audit row. Its row selection is `ListAdoptable`: keep it and the README's
+  list in step.
 - **The token form** `qits_onb_<p|d|w|t>_<base64url 32 bytes>` is read by the one-line
   script and the CLI: changing it is a cross-repository change.
 - **Contracts**: `internal/contracts` holds `docs/openapi.yml` to the routes, replays

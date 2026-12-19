@@ -160,6 +160,154 @@
       ]
     },
     {
+      "name": "an active device token to redeem",
+      "slug": "an-active-device-token-to-redeem",
+      "params": {
+        "token": "qits_onb_d_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "redeemToken",
+          "method": "POST",
+          "path": "/onboarding/redeem",
+          "body": {
+            "token": "{token}",
+            "publicKey": "AAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+            "name": "pixel-8"
+          },
+          "status": 201,
+          "file": "an-active-device-token-to-redeem/redeemToken.json",
+          "frozen": {
+            "ids": [
+              "$.peerId"
+            ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "an active device token while no edge has reported itself",
+      "slug": "an-active-device-token-while-no-edge-has-reported-itself",
+      "params": {
+        "token": "qits_onb_d_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "redeemToken",
+          "method": "POST",
+          "path": "/onboarding/redeem",
+          "body": {
+            "token": "{token}",
+            "publicKey": "AAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+            "name": "pixel-8"
+          },
+          "status": 503,
+          "file": "an-active-device-token-while-no-edge-has-reported-itself/redeemToken.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "an active device token whose name network-access holds",
+      "slug": "an-active-device-token-whose-name-network-access-holds",
+      "params": {
+        "token": "qits_onb_d_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "redeemToken",
+          "method": "POST",
+          "path": "/onboarding/redeem",
+          "body": {
+            "token": "{token}",
+            "publicKey": "AAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+            "name": "pixel-8"
+          },
+          "status": 409,
+          "file": "an-active-device-token-whose-name-network-access-holds/redeemToken.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "an active person token to redeem",
+      "slug": "an-active-person-token-to-redeem",
+      "params": {
+        "token": "qits_onb_p_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "redeemToken",
+          "method": "POST",
+          "path": "/onboarding/redeem",
+          "body": {
+            "token": "{token}",
+            "publicKey": "AAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+            "name": "pixel-8"
+          },
+          "status": 201,
+          "file": "an-active-person-token-to-redeem/redeemToken.json",
+          "frozen": {
+            "ids": [
+              "$.peerId"
+            ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "an active target token to redeem",
+      "slug": "an-active-target-token-to-redeem",
+      "params": {
+        "token": "qits_onb_t_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "targetId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "redeemToken",
+          "method": "POST",
+          "path": "/onboarding/redeem",
+          "body": {
+            "token": "{token}",
+            "publicKey": "AAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+            "name": "pixel-8"
+          },
+          "status": 201,
+          "file": "an-active-target-token-to-redeem/redeemToken.json",
+          "frozen": {
+            "ids": [
+              "$.peerId",
+              "$.next.targetId"
+            ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "no onboarding tokens",
       "slug": "no-onboarding-tokens",
       "params": {},
@@ -206,6 +354,24 @@
           "path": "/onboarding/api/audit",
           "status": 200,
           "file": "no-onboarding-tokens/listAudit.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "redeemToken",
+          "method": "POST",
+          "path": "/onboarding/redeem",
+          "body": {
+            "token": "qits_onb_d_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "publicKey": "AAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+            "name": "pixel-8"
+          },
+          "status": 403,
+          "file": "no-onboarding-tokens/redeemToken.json",
           "frozen": {
             "ids": [],
             "instants": [],

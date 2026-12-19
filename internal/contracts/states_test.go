@@ -32,7 +32,41 @@ func (s *providerStates) handlers() map[string]func() map[string]any {
 		"an active device token":             s.anActiveDeviceToken,
 		"a revoked device token":             s.aRevokedDeviceToken,
 		"no token with the given id":         func() map[string]any { return map[string]any{"tokenId": unknownToken} },
+		// The public redeem's states (qits-4239): each hands over the token string,
+		// which the replay's token stream makes the same every run.
+		"an active device token to redeem": func() map[string]any { return s.toRedeem(tokens.Device, testkit.NAOK) },
+		"an active person token to redeem": func() map[string]any { return s.toRedeem(tokens.Person, testkit.NAOK) },
+		"an active target token to redeem": func() map[string]any { return s.toRedeem(tokens.Target, testkit.NAOK) },
+		"an active device token whose name network-access holds": func() map[string]any {
+			return s.toRedeem(tokens.Device, testkit.NATaken)
+		},
+		"an active device token while no edge has reported itself": func() map[string]any {
+			return s.toRedeem(tokens.Device, testkit.NANoEdge)
+		},
 	}
+}
+
+// toRedeem mints an active token of kind to redeem, with network-access
+// answering in mode.
+func (s *providerStates) toRedeem(kind, mode string) map[string]any {
+	req := tokens.MintRequest{Kind: kind, Label: "to redeem"}
+	switch kind {
+	case tokens.Device:
+		req.OwnerUserID = "alice"
+	case tokens.Target:
+		s.env.System.Add(knownTarget, "lab")
+		req.TargetID = knownTarget
+	}
+	m, err := s.env.Tokens.Mint(context.Background(), s.caller(), req)
+	if err != nil {
+		s.t.Fatalf("mint the state's token: %v", err)
+	}
+	s.env.NetworkAccess.Mode(mode)
+	out := map[string]any{"token": m.Secret}
+	if kind == tokens.Target {
+		out["targetId"] = knownTarget
+	}
+	return out
 }
 
 func (s *providerStates) caller() tokens.Caller {

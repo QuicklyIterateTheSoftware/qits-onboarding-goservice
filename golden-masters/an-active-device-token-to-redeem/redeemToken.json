@@ -1,0 +1,20 @@
+{
+  "kind": "DEVICE",
+  "peerId": "00000000-0000-4000-8000-000000000001",
+  "tunnelIp": "100.96.0.10",
+  "edge": {
+    "dnsAddress": "100.96.0.1",
+    "domain": "wohlben.eu",
+    "listenPort": 47812,
+    "mtu": 1380,
+    "publicAddress": "46.224.171.33",
+    "publicKey": "AAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+    "routedCidrs": [
+      "10.231.0.0/20"
+    ],
+    "tunnelCidr": "100.96.0.0/24"
+  },
+  "next": {
+    "idp": "https://idp.qits.example.test/idp"
+  }
+}

@@ -11,9 +11,12 @@ artifacts:
 # - application: qits-onboarding names the golden-master packages: maven for the
 #   qits CLI, npm for qits-landing, go for qits-system-goservice.
 # - provider: the name consumers pact against (pacts are named by repository).
-# - pacts: the providers this service calls: qits-system (the TARGET check), and
-#   qits-idp and qits-certificates through the golib auth and tlscert kits.
-#   qits-network-access-service and qits-idp-goservice join with qits-4239/qits-4240.
+# - pacts: the providers this service calls: qits-system (the TARGET check),
+#   qits-network-access (the redeem's enrollment, node join and revoke, and the
+#   node helper; written by hand, as it publishes no Go golden masters), qits-idp
+#   (the PERSON redeem's register token, and the golib auth kit's calls; the
+#   provider qits-idp-goservice verifies as qits-idp-service) and
+#   qits-certificates through the golib tlscert kit.
 contracts:
   application: qits-onboarding
   provider: qits-onboarding-goservice
@@ -22,5 +25,6 @@ contracts:
   database: docs/database/
   pacts:
     qits-system-goservice: { packages: [maven] }
+    qits-network-access-service: { packages: [maven] }
     qits-idp-service: { packages: [maven] }
     qits-certificates-service: { packages: [maven] }

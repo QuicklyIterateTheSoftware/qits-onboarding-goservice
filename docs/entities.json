@@ -47,6 +47,14 @@
           "cardinality": "single"
         },
         {
+          "operationId": "redeemToken",
+          "method": "POST",
+          "path": "/onboarding/redeem",
+          "dto": "Redeemed",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
           "operationId": "revokeToken",
           "method": "DELETE",
           "path": "/onboarding/api/tokens/{id}",

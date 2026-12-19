@@ -10,7 +10,7 @@ import (
 var entityDocs = entitydocs.Options{
 	Units: []entitydocs.Unit{{Name: "onboarding", Schema: "migrations"}},
 	Tables: map[string]entitydocs.Marking{
-		"ob_token": entitydocs.Domain("listTokens", "mintToken", "revokeToken"),
+		"ob_token": entitydocs.Domain("listTokens", "mintToken", "revokeToken", "redeemToken"),
 		"ob_audit": entitydocs.Domain("listAudit"),
 	},
 }

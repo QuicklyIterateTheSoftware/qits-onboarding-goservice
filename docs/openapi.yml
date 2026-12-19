@@ -9,8 +9,10 @@ info:
     One-time onboarding tokens: minted for a PERSON, a DEVICE, a WORKSTATION or a
     TARGET, redeemed once on the public page for a tunnel. A token is
     qits_onb_<k>_<base64url of 32 bytes>, k the kind letter (p, d, w, t); only its
-    sha256 is stored and it is answered once, by the mint. Every mint and revoke
-    is audited.
+    sha256 is stored and it is answered once, by the mint. Every mint, revoke and
+    redeem is audited. The private API is /onboarding/api on onboarding.qits.<domain>;
+    the public routes (tag Onboarding Public) are served on qits-public only, at
+    https://public.qits.<domain>/onboarding, anonymously, and never on the private host.
   version: "1"
 components:
   securitySchemes:
@@ -37,7 +39,7 @@ components:
       properties:
         error:
           type: string
-          description: "bad-request, upstream, not-active, not-found or internal"
+          description: "bad-request, upstream, not-active, not-found or internal; on the public redeem token-refused, name-taken, try-again, too-large or method-not-allowed"
         detail:
           type: string
     MintTokenRequest:
@@ -177,6 +179,74 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AuditEntry"
+    RedeemRequest:
+      type: object
+      required: [token, publicKey]
+      properties:
+        token:
+          type: string
+          description: "The whole onboarding token, qits_onb_<k>_<43 base64url characters>"
+        publicKey:
+          type: string
+          description: "The device's WireGuard public key: 44 characters of base64 over 32 bytes. The private key never leaves the device"
+          examples:
+          - AAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=
+        name:
+          type: string
+          pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+          description: "The peer's name, a DNS label. Required for PERSON, DEVICE and WORKSTATION; a TARGET's defaults to node"
+    Edge:
+      type: object
+      description: "The edge's tunnel parameters, exactly as qits-network-access answers them (GET /network-access/api/peers/{peerId}/tunnel)"
+      properties:
+        publicKey:
+          type: string
+        publicAddress:
+          type: string
+        listenPort:
+          type: integer
+          format: int32
+        dnsAddress:
+          type: string
+        tunnelCidr:
+          type: string
+        mtu:
+          type: integer
+          format: int32
+        domain:
+          type: string
+        routedCidrs:
+          type: array
+          items:
+            type: string
+    RedeemNext:
+      type: object
+      description: "What comes after the tunnel is up. PERSON: register and registerToken (open register once the tunnel is up). DEVICE, WORKSTATION: idp, the sign-in. TARGET: targetId"
+      properties:
+        register:
+          type: string
+          description: "PERSON: https://idp.qits.<domain>/idp/register?token=<registerToken>"
+        registerToken:
+          type: string
+        idp:
+          type: string
+        targetId:
+          type: string
+          format: uuid
+    Redeemed:
+      type: object
+      properties:
+        kind:
+          $ref: "#/components/schemas/Kind"
+        peerId:
+          type: string
+          format: uuid
+        tunnelIp:
+          type: string
+        edge:
+          $ref: "#/components/schemas/Edge"
+        next:
+          $ref: "#/components/schemas/RedeemNext"
 paths:
   /onboarding/api/tokens:
     post:
@@ -346,3 +416,125 @@ paths:
         - qits:admin
         - qits:agent
         - qits:system
+  /onboarding:
+    get:
+      summary: The one-line script, or the page for a browser
+      description: >-
+        curl -fsSL https://public.qits.<domain>/onboarding | sh. With an Accept that names
+        text/html (a browser) the answer is 308 to /onboarding/. Otherwise the POSIX sh script
+        that redeems a token from QITS_ONBOARDING_TOKEN or the terminal and dispatches on its
+        kind letter. qits-public only.
+      operationId: getOnboardingScript
+      responses:
+        "200":
+          description: The script
+          content:
+            text/x-shellscript:
+              schema:
+                type: string
+        "308":
+          description: "A browser: Location /onboarding/"
+      tags:
+      - Onboarding Public
+  /onboarding/:
+    get:
+      summary: The redeem page
+      description: >-
+        A static page: it makes an X25519 key pair in the browser, redeems the token from #t=
+        or a paste field, and shows the WireGuard config (with the private key filled in
+        locally) and a QR code. qits-public only.
+      operationId: getRedeemPage
+      responses:
+        "200":
+          description: The page
+          content:
+            text/html:
+              schema:
+                type: string
+      tags:
+      - Onboarding Public
+  /onboarding/redeem:
+    post:
+      summary: Redeem a token for a tunnel
+      description: >-
+        Anonymous, at most 4 KiB. In one transaction: the token is locked, qits-network-access
+        enrolls the device (PERSON, DEVICE, WORKSTATION; a PERSON's peer is the sponsor's until
+        the hand-over) or joins the node (TARGET), a PERSON gets a qits-idp register token, and
+        the token is marked REDEEMED. A failure after the peer exists revokes it and leaves the
+        token ACTIVE. Every answer is audited as REDEEM and carries Access-Control-Allow-Origin
+        *. qits-public only.
+      operationId: redeemToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RedeemRequest"
+      responses:
+        "201":
+          description: "The tunnel: peerId, tunnelIp and edge as qits-network-access answered them, and next"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Redeemed"
+        "400":
+          description: "bad-request: not JSON, a missing field, a bad key or name; detail says which and never echoes the token"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "token-refused: unknown, already redeemed, expired or revoked (one answer for all four)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "405":
+          description: "method-not-allowed: only POST and OPTIONS"
+        "409":
+          description: "name-taken: qits-network-access holds the name or the key already; the token is unchanged"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: "too-large: the body is over 4 KiB"
+        "503":
+          description: "try-again (Retry-After: 5): no edge has reported yet, or qits-network-access or qits-idp could not be reached; the token is unchanged"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+      tags:
+      - Onboarding Public
+    options:
+      summary: The redeem's CORS preflight
+      description: >-
+        The page runs in qits-public's sandbox, an opaque origin, so its fetch carries Origin:
+        null. 204 with Access-Control-Allow-Origin *, -Methods POST, -Headers Content-Type and
+        -Max-Age 600; no credentials.
+      operationId: redeemTokenPreflight
+      responses:
+        "204":
+          description: The preflight's answer
+      tags:
+      - Onboarding Public
+  /onboarding/qits-node-tunnel:
+    get:
+      summary: The static node helper
+      description: >-
+        qits-node-tunnel, as qits-network-access last served it to this service (fetched at boot
+        and hourly; no public request causes a fetch). qits-public only.
+      operationId: getNodeTunnel
+      responses:
+        "200":
+          description: The binary
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "503":
+          description: "Not fetched yet; Retry-After: 30"
+      tags:
+      - Onboarding Public

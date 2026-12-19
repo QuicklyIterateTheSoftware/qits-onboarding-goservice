@@ -23,6 +23,8 @@ import (
 
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/api"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/config"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/public"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/testkit"
 )
 
@@ -43,7 +45,12 @@ func start(t *testing.T) (*testkit.Env, *providerStates, func(*http.Request)) {
 // TestOpenAPI holds docs/openapi.yml to the routes.
 func TestOpenAPI(t *testing.T) {
 	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
-		Register: func(mux contracts.Mux) { api.Register(mux, api.Deps{}) },
+		Register: func(mux contracts.Mux) {
+			api.Register(mux, api.Deps{})
+			if err := public.Register(mux, public.Deps{Links: public.LinksOf(config.Defaults(testkit.Domain))}); err != nil {
+				t.Fatal(err)
+			}
+		},
 	})
 }
 
@@ -52,7 +59,8 @@ func TestGoldenMasters(t *testing.T) {
 	env, s, prepare := start(t)
 	handlers := s.handlers()
 	contracts.CheckGoldenMasters(t, contracts.GoldenOptions{
-		BaseURL: env.URL,
+		// Both sides: the private API and the public redeem.
+		BaseURL: env.ContractURL,
 		Prepare: prepare,
 		Setup: func(t *testing.T, state string) map[string]any {
 			setup, ok := handlers[state]
@@ -99,7 +107,7 @@ func TestConsumerPacts(t *testing.T) {
 		DeployedPactsDir: dir,
 		Required:         true,
 		Request: provider.VerifyRequest{
-			ProviderBaseURL: env.URL,
+			ProviderBaseURL: env.ContractURL,
 			StateHandlers:   handlers,
 			RequestFilter: func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +126,9 @@ type bearer string
 func (b bearer) Token(context.Context) (string, error) { return string(b), nil }
 
 // ownPacts are this service's calls: qits-system's target read (the TARGET
-// mint's check), and the idp and certificates calls of the golib kits.
+// mint's check), qits-network-access's enrollment, node join, revoke and node
+// helper and qits-idp's register token (the redeem, networkaccess_pact_test.go),
+// and the idp and certificates calls of the golib kits.
 func ownPacts(t *testing.T) []contracts.ConsumerPact {
 	t.Helper()
 	system := contracts.MustReadGoldenMasters(t, systemgoldenmasters.FS, "qits-system-goservice")
@@ -152,6 +162,8 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 			Fetch: tlscert.PactFetch,
 		}),
 		systemPact,
+		networkAccessPact(),
+		idpRegisterTokensPact(t),
 	)
 }
 

@@ -9,9 +9,9 @@ page or with the one-line script, for a WireGuard tunnel.
 - Host `onboarding.qits.<domain>`, routes `/onboarding`, database `qits_onboarding`.
 - Go, module `qits.wohlben.eu/qits-onboarding-goservice`, on Postgres with sqlc
   (pgx/v5) and the qits-integrations-golib parts every Go service uses.
-- This repository so far carries the private side (qits-4238). The public claim
-  of `/onboarding` on qits-public, the redeem, the page and the one-line script
-  come with qits-4239; the PERSON hand-over with qits-4240.
+- The private side (qits-4238) and the public side on qits-public, at
+  `https://public.qits.<domain>/onboarding` (qits-4239). The PERSON hand-over
+  comes with qits-4240.
 
 ## Tokens
 
@@ -75,9 +75,91 @@ curl -fsS -X DELETE -H "Authorization: Bearer $TOKEN" https://onboarding.qits.<d
 curl -fsS -H "Authorization: Bearer $TOKEN" https://onboarding.qits.<domain>/onboarding/api/audit
 ```
 
+## Public side: `public.qits.<domain>/onboarding`
+
+The service claims `/onboarding` on qits-public itself (`.config/qits/public.yml`,
+qits-integrations-golib `publicclaim` over its workload certificate, behind
+`QITS_PUBLIC_CLAIM_ENABLED`), and serves it from its own mux (`internal/public`):
+anonymous, no cookies, `Cache-Control: no-store` on every answer. Nothing else is
+public: `/onboarding/api` and `/onboarding/q` are 404 there, and the private host
+never serves these routes.
+
+| Method, path | |
+|---|---|
+| `GET /onboarding` | the one-line script (`text/x-shellscript`); an `Accept` naming `text/html` (a browser) gets 308 to `/onboarding/` |
+| `GET /onboarding/` | the redeem page |
+| `POST /onboarding/redeem` | `{token, publicKey, name}` → 201 `{kind, peerId, tunnelIp, edge, next}`; `OPTIONS` is the CORS preflight |
+| `GET /onboarding/qits-node-tunnel` | the node helper, from memory; 503 `Retry-After: 30` until the first fetch |
+
+Anything else under the prefix is 404.
+
+**The redeem** reads at most 4 KiB of JSON. `publicKey` is a WireGuard public
+key (44 characters of base64 over 32 bytes); `name` a DNS label, `node` by
+default for a TARGET and required otherwise. In one transaction it locks the
+token row (`SELECT … FOR UPDATE`, so of two parallel redeems one wins), then:
+
+- `DEVICE`, `WORKSTATION`, `PERSON`: qits-network-access
+  `POST /network-access/api/enrollments` `{ownerUserId, name, publicKey, management: MANUAL}`
+  for the token's owner (a PERSON's peer is the sponsor's until the hand-over).
+- `TARGET`: `POST /network-access/api/nodes/{targetId}/join` `{name, publicKey}`.
+- `PERSON` also: qits-idp `POST /idp/api/register-tokens`; `next.register` is
+  `https://idp.qits.<domain>/idp/register?token=…`, to open once the tunnel is up.
+- the token is marked `REDEEMED` with the peer, and the transaction commits.
+
+Both calls carry the service's own client-credentials bearer. A failure after the
+peer exists revokes it (`POST /network-access/api/peers/{id}/revoke`) and leaves
+the token `ACTIVE`, so the person can try again.
+
+| Answer | When |
+|---|---|
+| 201 | the tunnel: `edge` exactly as qits-network-access answered it, and `next` (`register` for a PERSON, `idp` for a device or workstation, `targetId` for a TARGET) |
+| 400 `bad-request` | not JSON, a missing field, a bad key or name; `detail` never echoes the token |
+| 403 `token-refused` | unknown, redeemed, expired or revoked: one answer for all four (the audit row says which) |
+| 409 `name-taken` | qits-network-access holds the name or the key already |
+| 413 `too-large` | over 4 KiB |
+| 503 `try-again`, `Retry-After: 5` | no edge has reported yet, or qits-network-access or qits-idp is out of reach |
+
+Every answer carries `Access-Control-Allow-Origin: *`: qits-public serves the
+page in a sandbox (`allow-scripts allow-forms`), an opaque origin, so its fetch
+sends `Origin: null`. No credentials are ever involved.
+
+Every redeem writes one `REDEEM` audit row with actor `public`, its outcome and
+its reason (`unknown`, `redeemed`, `expired`, `revoked`, `bad-request`,
+`name-taken`, `no-edge`, `upstream`), and the peer id when one was made.
+
+**The page** is one static HTML file with inline CSS and JS and no outside
+requests. It takes the token from `#t=` (and drops the fragment from the address
+bar) or a paste field, makes an X25519 key pair with WebCrypto, sends only
+`{token, publicKey, name}`, and renders the wg-quick config with the private key
+filled in on the device, in the format qits-network-access's `PeerConfig` writes
+(an app flavour with a `DNS` line, a Linux flavour with `resolvectl`): a textarea,
+a copy button and a QR code (`static/qrcode.js`, Kazuhiko Arase's MIT encoder,
+vendored with its licence). It links the next step, the Android app
+(`/artifacts/public/apk/qits-landing-kotlinapp/latest`) and the CLI
+(`/artifacts/public/cli/qits/latest`). The sandbox allows no downloads, so the
+config is copied or scanned, never saved.
+
+**The one-line script** is POSIX `sh`. It reads the token from
+`QITS_ONBOARDING_TOKEN` or asks on `/dev/tty` with echo off, and never puts it in
+an argument or prints it. It dispatches on the kind letter:
+
+- `t` (as root, systemd): fetch `/onboarding/qits-node-tunnel` to
+  `/usr/local/bin/qits-node-tunnel`, run `qits-node-tunnel redeem --url <base> --name <name>`
+  with the token in `QITS_ONBOARDING_TOKEN`, wait for qits-system over the tunnel,
+  and with `QITS_SYSTEM_RUNNER_REGISTRATION_TOKEN` set run its install.
+- `w`, `d`, `p` (Linux): download the `qits` CLI from the public artifacts,
+  check its sha256 against `latest.json`, install it to `~/.local/bin`, and run
+  `qits onboarding redeem --name <name> --out ~/.config/qits/wg-qits.conf` with
+  the token in `QITS_ONBOARDING_TOKEN`. Elsewhere it points at the page.
+
+**The node helper** is fetched from qits-network-access
+(`GET /network-access/api/nodes/qits-node-tunnel`) at boot, then hourly, and kept
+in memory; a failed refresh keeps the last good copy. Readiness waits for the
+first fetch at most 30 s. No public request causes a fetch.
+
 ## Audit
 
-Every mint and revoke, refused or failed ones too, writes one `ob_audit` row
+Every mint, revoke and redeem, refused or failed ones too, writes one `ob_audit` row
 (actor, roles, operation, token id, outcome, reason) and one log line with
 `token_id`, `kind`, `actor` and `outcome`. `token_hint`, the first 12 hex
 characters of the token's sha256, names a token without being it. A row that
@@ -88,7 +170,7 @@ cannot be written is a WARN and does not change the answer.
 | Name | Default |
 |---|---|
 | `QITS_HTTP_ADDR` / `QITS_HTTPS_ADDR` | `:8080` / `:443` |
-| `QITS_PUBLIC_CLAIM_ENABLED` | `true` (read; the claim itself comes with qits-4239) |
+| `QITS_PUBLIC_CLAIM_ENABLED` | `true`: claim `/onboarding` on qits-public (needs the workload certificate and `QITS_PUBLIC_CLAIM_ADDR` from the deployer) |
 | `QITS_ONBOARDING_PUBLIC_BASE` | `https://public.qits.<QITS_DOMAIN>/onboarding` |
 | `QITS_ONBOARDING_DEFAULT_TTL` / `QITS_ONBOARDING_MAX_TTL` | `24h` / `168h` |
 | `QITS_NETWORK_ACCESS_URL` | `https://network-access.qits.<QITS_DOMAIN>/network-access` |
@@ -97,12 +179,68 @@ cannot be written is a WARN and does not change the answer.
 
 The database (`QITS_RESOURCE_DB_*`), the idp client (`QITS_RESOURCE_IDP_*`) and
 the certificate files come from the deployer (`.config/qits/deployments.yml`).
+The addresses the page and script hand out are derived from `QITS_DOMAIN`: the
+sign-in `https://idp.qits.<d>/idp`, the CLI
+`https://public.qits.<d>/artifacts/public/cli/qits/latest`, the APK
+`https://public.qits.<d>/artifacts/public/apk/qits-landing-kotlinapp/latest` and
+qits-system `https://system.qits.<d>/system`.
 
 ## When nothing connects
 
-TODO (qits-4239): the recovery sequence — mint a DEVICE token with this
-service's own client credentials from the node, over the private network,
-when no tunnel works — is written here and checked live with the public side.
+Every private address needs a tunnel, and a tunnel needs a token from the private
+API. When nobody holds a working tunnel, mint a DEVICE token with this service's
+own client credentials, from inside its container, over the swarm's private
+overlay, then redeem it on the public page, which needs no tunnel. Nothing here
+writes a secret to disk or prints one.
+
+Facts the code fixes: the service and qits-idp each serve everything on plain
+HTTP `:8080` (tlsserve's default "edge" behaviour, since neither passes an
+ingress option to it), the image carries `curl` and `sh`, and the deployer
+injects the idp client as environment variables, not swarm secrets
+(qits-deployments `idp:client`): `QITS_RESOURCE_IDP_CLIENT_ID`, which is the
+client's wire alias `dev-qits-onboarding`, and `QITS_RESOURCE_IDP_CLIENT_SECRET`.
+A service client minting DEVICE must name `ownerUserId`.
+
+1. Get a shell on the swarm node running the task:
+   `ssh <to confirm live: operator account and node address>`.
+2. Find the task's container:
+
+   ```sh
+   C=$(docker ps -q -f label=com.docker.swarm.service.name=dev-qits-onboarding | head -1)
+   ```
+
+3. Find the owner's user id, the qits-idp subject the token is for:
+   `<to confirm live: how to read it with no tunnel, e.g. from qits_idp>`.
+   `OWNER=<that id>`
+4. Inside the container, take a token from qits-idp over the overlay and mint
+   the DEVICE token from the service itself on `localhost:8080` (the
+   credentials stay in the container's environment):
+
+   ```sh
+   docker exec -e OWNER="$OWNER" "$C" sh -c '
+     set -eu
+     bearer=$(curl -fsS -u "$QITS_RESOURCE_IDP_CLIENT_ID:$QITS_RESOURCE_IDP_CLIENT_SECRET" \
+       -d grant_type=client_credentials http://dev-qits-idp-goservice:8080/idp/token |
+       sed -n "s/.*\"access_token\":\"\([^\"]*\)\".*/\1/p")
+     curl -fsS -H "Authorization: Bearer $bearer" -H "Content-Type: application/json" \
+       -d "{\"kind\":\"DEVICE\",\"label\":\"recovery\",\"ttl\":\"1h\",\"ownerUserId\":\"$OWNER\"}" \
+       http://localhost:8080/onboarding/api/tokens'
+   ```
+
+   `dev-qits-idp-goservice` is qits-idp's task name on the overlay
+   `<to confirm live: or the alias dev-qits-idp>`. The answer is the token,
+   shown once: `{id, …, token, pageUrl, redeemUrl, line}`. The row is audited as
+   MINT by `dev-qits-onboarding`.
+5. Open `pageUrl` (`https://public.qits.<domain>/onboarding/#t=<token>`) on the
+   phone or laptop: the page redeems it and shows the config and QR code. On a
+   Linux workstation run `line` instead. Bring the tunnel up, then mint everything
+   else the ordinary way.
+6. A token minted and not redeemed is revoked with
+   `DELETE /onboarding/api/tokens/<id>` the same way, or simply expires.
+
+If the redeem answers 503 `try-again`, no edge has reported to qits-network-access
+yet; if the page does not load, qits-public or the claim is down (the service
+logs `public claim` lines; `QITS_PUBLIC_CLAIM_ENABLED=false` turns the claim off).
 
 ## Build and test
 
@@ -125,15 +263,16 @@ QITS_GOLDEN_UPDATE=true go test ./internal/contracts/...
 ## Layout
 
 ```
-main.go                     config → auth.FromEnv → telemetry → db.OpenFromEnv → db.Migrate → tlsserve.Serve
+main.go                     config → auth.FromEnv → telemetry → db.OpenFromEnv → db.Migrate → tlsserve.Serve, publicclaim.Serve
 internal/config             the environment above
-internal/tokens             the domain: mint, list, revoke, the token form and derived state
+internal/tokens             the domain: mint, list, revoke, redeem, the token form and derived state
+internal/public             the public mux: script, page, redeem, node helper (static/ embedded)
 internal/audit              ob_audit rows and log lines
 internal/api                /onboarding/api handlers, /onboarding/q health and openapi
-internal/clients            the qits-system client
+internal/clients            qits-system, qits-network-access and qits-idp clients
 internal/ingress            the edge's gate, session gate and CORS (ingress: direct)
 internal/store              sqlc on pgx/v5 (generated, committed) and its queries
-internal/testkit            embedded Postgres, fake qits-idp, fake qits-system
+internal/testkit            embedded Postgres, fakes of qits-idp, qits-system and qits-network-access
 internal/contracts          openapi check, golden masters, pacts, call guard, entity docs
 migrations/                 V0001__onboarding.sql
 docs/                       openapi.yml, entities.json, database/

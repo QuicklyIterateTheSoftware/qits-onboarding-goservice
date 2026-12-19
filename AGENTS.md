@@ -10,8 +10,15 @@ Go service implementing `qits-onboarding` (epic qits-2749). Read README.md first
   holds this; keep it passing when adding a log line or a field.
 - **State is derived** (`tokens.StateOf`, and the same CASE in `ListTokens`): never add a
   state column. Change both places together.
-- **Every mint and revoke is audited**, a refused or failed one too, through
+- **Every mint, revoke and redeem is audited**, a refused or failed one too, through
   `audit.Recorder.Record`; an audit insert failure is a WARN and never changes the answer.
+- **Two muxes.** The private handler (`internal/api`) never serves the public routes, and
+  the public one (`internal/public`, claimed on qits-public) serves only them: never
+  `/onboarding/api` or `/onboarding/q`. TestEverythingElseIsNotFound holds both.
+- **The redeem is one transaction**: lock the row, make the peer, mark it redeemed, commit;
+  any failure after the peer exists revokes it. The page sends only `{token, publicKey,
+  name}` (TestThePageNeverSendsThePrivateKey), and the script never puts the token in argv
+  or output: helpers get it as `QITS_ONBOARDING_TOKEN`.
 - **The token form** `qits_onb_<p|d|w|t>_<base64url 32 bytes>` is read by the one-line
   script and the CLI: changing it is a cross-repository change.
 - **Contracts**: `internal/contracts` holds `docs/openapi.yml` to the routes, replays

@@ -1,0 +1,7 @@
+.git
+.qits-reports
+.sbom
+pacts
+golden-masters
+README.md
+AGENTS.md

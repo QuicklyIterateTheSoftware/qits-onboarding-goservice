@@ -1,0 +1,24 @@
+# How qits-deployments deploys qits-onboarding-goservice (epic qits-2749).
+#
+# The application qits-onboarding: onboarding.qits.<domain>, its own database
+# qits_onboarding and its own idp client (qits:system), which is also the
+# recovery path when nothing connects (README.md). No eventstream. The public
+# claim of /onboarding on qits-public comes with qits-4239.
+
+application: qits-onboarding
+host: onboarding
+routes: /onboarding
+exposure: private
+
+health_path: /onboarding/q/health/ready
+api-docs: /onboarding/q/openapi
+
+tls: wildcard
+ingress: direct
+certificate_reload: memory
+
+update_order: start-first
+
+memory: 128m
+
+resources: postgresql:db, idp:client

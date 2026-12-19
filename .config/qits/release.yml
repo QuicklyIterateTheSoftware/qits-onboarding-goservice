@@ -1,0 +1,26 @@
+# How this repository releases: the packaged go-service recipe (epic qits-2749).
+#
+# Owns @apidocs/qits-onboarding and @contracts/qits-onboarding.
+archetype: go-service
+
+artifacts:
+  - { type: docker, name: qits/qits-onboarding-goservice, sbom: .sbom/sbom.json }
+  - { type: docs, name: "@apidocs/qits-onboarding", path: docs/openapi.yml }
+
+# THE CONTRACTS.
+# - application: qits-onboarding names the golden-master packages: maven for the
+#   qits CLI, npm for qits-landing, go for qits-system-goservice.
+# - provider: the name consumers pact against (pacts are named by repository).
+# - pacts: the providers this service calls: qits-system (the TARGET check), and
+#   qits-idp and qits-certificates through the golib auth and tlscert kits.
+#   qits-network-access-service and qits-idp-goservice join with qits-4239/qits-4240.
+contracts:
+  application: qits-onboarding
+  provider: qits-onboarding-goservice
+  golden-masters: { from: golden-masters/, packages: [maven, npm, go] }
+  entities: docs/entities.json
+  database: docs/database/
+  pacts:
+    qits-system-goservice: { packages: [maven] }
+    qits-idp-service: { packages: [maven] }
+    qits-certificates-service: { packages: [maven] }

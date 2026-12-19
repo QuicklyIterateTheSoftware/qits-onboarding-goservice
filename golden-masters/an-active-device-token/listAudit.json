@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "at": "2026-01-01T00:00:00Z",
+      "actor": "operator",
+      "roles": [
+        "qits:admin",
+        "qits:system"
+      ],
+      "operation": "MINT",
+      "tokenId": "00000000-0000-4000-8000-000000000001",
+      "tokenHint": "ab3ea7a5b0cc",
+      "kind": "DEVICE",
+      "outcome": "OK",
+      "reason": null,
+      "peerId": null,
+      "detail": null
+    }
+  ]
+}

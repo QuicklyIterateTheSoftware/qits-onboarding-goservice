@@ -1,0 +1,11 @@
+{
+  "id": "00000000-0000-4000-8000-000000000002",
+  "kind": "TARGET",
+  "label": "lab",
+  "state": "ACTIVE",
+  "expiresAt": "2026-01-01T00:00:00Z",
+  "token": "qits_onb_t_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "pageUrl": "https://public.qits.example.test/onboarding/#t=qits_onb_t_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "redeemUrl": "https://public.qits.example.test/onboarding/redeem",
+  "line": "curl -fsSL https://public.qits.example.test/onboarding | sudo env QITS_ONBOARDING_TOKEN=qits_onb_t_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8 sh"
+}

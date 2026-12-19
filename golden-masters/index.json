@@ -1,0 +1,242 @@
+{
+  "formatVersion": 1,
+  "provider": "qits-onboarding",
+  "publishesRecorded": false,
+  "states": [
+    {
+      "name": "a revoked device token",
+      "slug": "a-revoked-device-token",
+      "params": {
+        "tokenId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "revokeToken",
+          "method": "DELETE",
+          "path": "/onboarding/api/tokens/{tokenId}",
+          "status": 409,
+          "file": "a-revoked-device-token/revokeToken.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a target qits-system does not know",
+      "slug": "a-target-qits-system-does-not-know",
+      "params": {
+        "targetId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "mintToken",
+          "method": "POST",
+          "path": "/onboarding/api/tokens",
+          "body": {
+            "kind": "TARGET",
+            "label": "lab",
+            "targetId": "{targetId}"
+          },
+          "status": 400,
+          "file": "a-target-qits-system-does-not-know/mintToken.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a target registered in qits-system",
+      "slug": "a-target-registered-in-qits-system",
+      "params": {
+        "targetId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "mintToken",
+          "method": "POST",
+          "path": "/onboarding/api/tokens",
+          "body": {
+            "kind": "TARGET",
+            "label": "lab",
+            "targetId": "{targetId}"
+          },
+          "status": 201,
+          "file": "a-target-registered-in-qits-system/mintToken.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.expiresAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "an active device token",
+      "slug": "an-active-device-token",
+      "params": {
+        "tokenId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listTokens",
+          "method": "GET",
+          "path": "/onboarding/api/tokens",
+          "query": {
+            "state": "ACTIVE",
+            "kind": "DEVICE"
+          },
+          "status": 200,
+          "file": "an-active-device-token/listTokens.json",
+          "frozen": {
+            "ids": [
+              "$.tokens[*].id"
+            ],
+            "instants": [
+              "$.tokens[*].mintedAt",
+              "$.tokens[*].expiresAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "revokeToken",
+          "method": "DELETE",
+          "path": "/onboarding/api/tokens/{tokenId}",
+          "status": 200,
+          "file": "an-active-device-token/revokeToken.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.mintedAt",
+              "$.expiresAt",
+              "$.redeemedAt",
+              "$.revokedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listAudit",
+          "method": "GET",
+          "path": "/onboarding/api/audit",
+          "query": {
+            "tokenId": "{tokenId}"
+          },
+          "status": 200,
+          "file": "an-active-device-token/listAudit.json",
+          "frozen": {
+            "ids": [
+              "$.entries[*].id",
+              "$.entries[*].tokenId"
+            ],
+            "instants": [
+              "$.entries[*].at"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "no onboarding tokens",
+      "slug": "no-onboarding-tokens",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "mintToken",
+          "method": "POST",
+          "path": "/onboarding/api/tokens",
+          "body": {
+            "kind": "DEVICE",
+            "label": "laptop",
+            "ttl": "24h"
+          },
+          "status": 201,
+          "file": "no-onboarding-tokens/mintToken.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.expiresAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listTokens",
+          "method": "GET",
+          "path": "/onboarding/api/tokens",
+          "status": 200,
+          "file": "no-onboarding-tokens/listTokens.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listAudit",
+          "method": "GET",
+          "path": "/onboarding/api/audit",
+          "status": 200,
+          "file": "no-onboarding-tokens/listAudit.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "no token with the given id",
+      "slug": "no-token-with-the-given-id",
+      "params": {
+        "tokenId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "revokeToken",
+          "method": "DELETE",
+          "path": "/onboarding/api/tokens/{tokenId}",
+          "status": 404,
+          "file": "no-token-with-the-given-id/revokeToken.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    }
+  ]
+}

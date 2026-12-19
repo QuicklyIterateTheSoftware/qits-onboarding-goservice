@@ -1,0 +1,16 @@
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "kind": "DEVICE",
+  "label": "laptop",
+  "state": "REVOKED",
+  "ownerUserId": "operator",
+  "targetId": null,
+  "mintedBy": "operator",
+  "mintedAt": "2026-01-01T00:00:00Z",
+  "expiresAt": "2026-01-01T00:00:00Z",
+  "redeemedAt": null,
+  "peerId": null,
+  "peerName": null,
+  "adoptedUserId": null,
+  "revokedAt": "2026-01-01T00:00:00Z"
+}

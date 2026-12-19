@@ -1,0 +1,60 @@
+{
+  "formatVersion": 2,
+  "application": "qits-onboarding",
+  "entities": [
+    {
+      "entity": "qits.wohlben.eu/qits-onboarding-goservice/internal/store.ObAudit",
+      "table": "ob_audit",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "listAudit",
+          "method": "GET",
+          "path": "/onboarding/api/audit",
+          "dto": "AuditEntryList",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-onboarding-goservice/internal/store.ObToken",
+      "table": "ob_token",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "listTokens",
+          "method": "GET",
+          "path": "/onboarding/api/tokens",
+          "dto": "OnboardingTokenList",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "mintToken",
+          "method": "POST",
+          "path": "/onboarding/api/tokens",
+          "dto": "MintedToken",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "revokeToken",
+          "method": "DELETE",
+          "path": "/onboarding/api/tokens/{id}",
+          "dto": "OnboardingToken",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    }
+  ]
+}

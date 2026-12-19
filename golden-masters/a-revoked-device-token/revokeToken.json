@@ -1,0 +1,4 @@
+{
+  "detail": "only an ACTIVE token can be revoked; this one is REVOKED",
+  "error": "not-active"
+}

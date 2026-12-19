@@ -1,0 +1,166 @@
+// Package contracts_test is qits-onboarding's contracts suite: the OpenAPI
+// check, the golden masters its consumers (the qits CLI, qits-landing,
+// qits-system) build their pacts from, the published consumer pacts it
+// verifies, its own pacts and the call guard.
+package contracts_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"testing"
+
+	"github.com/pact-foundation/pact-go/v2/models"
+	"github.com/pact-foundation/pact-go/v2/provider"
+
+	certificatesgoldenmasters "qits.wohlben.eu/qits-certificates-golden-masters"
+	idpgoldenmasters "qits.wohlben.eu/qits-idp-golden-masters"
+	"qits.wohlben.eu/qits-integrations-golib/auth"
+	"qits.wohlben.eu/qits-integrations-golib/contracts"
+	"qits.wohlben.eu/qits-integrations-golib/tlscert"
+	systemgoldenmasters "qits.wohlben.eu/qits-system-golden-masters"
+
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/api"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/testkit"
+)
+
+const consumerName = "qits-onboarding-goservice"
+
+// systemCallSite is the call to qits-system's targets API.
+const systemCallSite = "internal/clients.System.Target"
+
+func TestMain(m *testing.M) { testkit.Main(m) }
+
+func start(t *testing.T) (*testkit.Env, *providerStates, func(*http.Request)) {
+	env := testkit.Start(t)
+	bearer := env.Idp.Mint(t, operator, "qits:admin", "qits:system")
+	prepare := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+bearer) }
+	return env, &providerStates{t: t, env: env}, prepare
+}
+
+// TestOpenAPI holds docs/openapi.yml to the routes.
+func TestOpenAPI(t *testing.T) {
+	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
+		Register: func(mux contracts.Mux) { api.Register(mux, api.Deps{}) },
+	})
+}
+
+// TestGoldenMasters replays golden-masters/index.json against the service.
+func TestGoldenMasters(t *testing.T) {
+	env, s, prepare := start(t)
+	handlers := s.handlers()
+	contracts.CheckGoldenMasters(t, contracts.GoldenOptions{
+		BaseURL: env.URL,
+		Prepare: prepare,
+		Setup: func(t *testing.T, state string) map[string]any {
+			setup, ok := handlers[state]
+			if !ok {
+				t.Fatalf("no provider state %q", state)
+			}
+			s.t = t
+			env.Reset(t)
+			return setup()
+		},
+	})
+}
+
+// TestConsumerPacts verifies the pacts the deployed consumers published for
+// contracts.provider. A new service has none yet, which is no failure.
+func TestConsumerPacts(t *testing.T) {
+	const name = consumerName
+	dir := os.Getenv(contracts.DeployedPactsDirEnv)
+	if dir == "" {
+		dir = contracts.FetchDeployedPacts(t, name)
+	}
+	files, err := contracts.FindPacts(name, nil, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Skipf("no deployed consumer has a pact for %s yet", name)
+	}
+	env, s, prepare := start(t)
+	handlers := models.StateHandlers{}
+	for state, setup := range s.handlers() {
+		setup := setup
+		handlers[state] = func(setUp bool, _ models.ProviderState) (models.ProviderStateResponse, error) {
+			if !setUp {
+				return nil, nil
+			}
+			s.t = t
+			env.Reset(t)
+			return models.ProviderStateResponse(setup()), nil
+		}
+	}
+	contracts.Verify(t, contracts.Options{
+		Provider:         name,
+		DeployedPactsDir: dir,
+		Required:         true,
+		Request: provider.VerifyRequest{
+			ProviderBaseURL: env.URL,
+			StateHandlers:   handlers,
+			RequestFilter: func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Get("Authorization") == "" {
+						prepare(r)
+					}
+					next.ServeHTTP(w, r)
+				})
+			},
+		},
+	})
+}
+
+type bearer string
+
+func (b bearer) Token(context.Context) (string, error) { return string(b), nil }
+
+// ownPacts are this service's calls: qits-system's target read (the TARGET
+// mint's check), and the idp and certificates calls of the golib kits.
+func ownPacts(t *testing.T) []contracts.ConsumerPact {
+	t.Helper()
+	system := contracts.MustReadGoldenMasters(t, systemgoldenmasters.FS, "qits-system-goservice")
+	systemPact := system.Pact(t, consumerName, nil,
+		contracts.GoldenRow{
+			Trigger:     contracts.OnOperation("mintToken"),
+			State:       "a declared target",
+			OperationID: "getTarget",
+			Client:      systemCallSite,
+			Consumes:    []string{"id"},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				c := clients.NewSystem(base+"/system", bearer("a-contract-test-bearer"))
+				target, err := c.Target(ctx, op.Params["targetId"])
+				if err == nil && target.ID != op.Params["targetId"] {
+					err = fmt.Errorf("the target reads %+v", target)
+				}
+				return err
+			},
+		},
+	)
+	return contracts.Merge(t,
+		contracts.IdpPact(t, idpgoldenmasters.FS, contracts.IdpCalls{
+			Discover:          auth.PactDiscover,
+			JWKS:              auth.PactJWKS,
+			Mint:              auth.PactMint,
+			Grant:             auth.PactGrant,
+			IntrospectToken:   auth.PactIntrospectToken,
+			IntrospectSession: auth.PactIntrospectSession,
+		}),
+		contracts.CertificatesPact(t, certificatesgoldenmasters.FS, contracts.CertificatesCalls{
+			Fetch: tlscert.PactFetch,
+		}),
+		systemPact,
+	)
+}
+
+func TestOwnPacts(t *testing.T) {
+	for _, p := range ownPacts(t) {
+		p.Run(t)
+	}
+}
+
+func TestEveryCallHasAPact(t *testing.T) {
+	contracts.Guard(t, contracts.GuardOptions{Pacts: ownPacts(t)})
+}

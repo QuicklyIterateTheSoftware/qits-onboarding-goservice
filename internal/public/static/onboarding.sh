@@ -1,0 +1,218 @@
+#!/bin/sh
+# qits onboarding: the one line.
+#
+#   curl -fsSL {{BASE}} | sh
+#   curl -fsSL {{BASE}} | sudo env QITS_ONBOARDING_TOKEN=<token> QITS_SYSTEM_RUNNER_...=... sh   # a node
+#
+# RENDERED by qits-onboarding (internal/public, qits-4239) with the platform's addresses; it carries
+# no secret. It redeems a one-time onboarding token for a WireGuard tunnel to the platform's private
+# network, and dispatches on the token's kind letter (qits_onb_<k>_...), with no network call:
+#
+#   t  a TARGET (a node): as root with systemd, download qits-node-tunnel, redeem with it, wait for
+#      qits-system over the new tunnel, then run qits-system's own install script for the runner.
+#   w, d, p  a WORKSTATION, DEVICE or PERSON on Linux (WSL too): download the qits CLI, check it
+#      against its sha256, and run `qits onboarding redeem`, which makes the key here and writes the
+#      config. Anything else uses the page, {{BASE}}/, or the qits app.
+#
+# THE TOKEN: from QITS_ONBOARDING_TOKEN, else asked for on the terminal (/dev/tty, not echoed). It
+# is passed on in the environment only: never in a command line (ps), never printed.
+#
+# Overrides: QITS_ONBOARDING_NAME (the device's name, default this host's short name),
+# QITS_INSTALL_DIR (default ~/.local/bin), XDG_CONFIG_HOME (the config goes to
+# $XDG_CONFIG_HOME/qits/wg-qits.conf, default ~/.config), QITS_NODE_TUNNEL_BIN (default
+# /usr/local/bin/qits-node-tunnel).
+#
+# Everything is inside main(), called on the last line, so a download cut short runs nothing.
+set -eu
+
+BASE='{{BASE}}'
+CLI_URL='{{CLI_URL}}'
+SYSTEM_URL='{{SYSTEM_URL}}'
+TARGETS_PAGE='{{TARGETS_PAGE}}'
+
+REFUSED="this onboarding token was refused (used, expired or revoked); ask for a fresh one"
+
+die() {
+  printf 'qits onboarding: %s\n' "$*" >&2
+  exit 1
+}
+
+# read_token asks for the token on the terminal when the environment has none.
+read_token() {
+  if [ -n "${QITS_ONBOARDING_TOKEN:-}" ]; then
+    return 0
+  fi
+  tty="${QITS_ONBOARDING_TTY:-/dev/tty}"
+  # In a subshell: a failed redirection must end only that, never this script.
+  if ! ( true <"$tty" >"$tty" ) 2>/dev/null; then
+    die "no QITS_ONBOARDING_TOKEN and no terminal to ask for it on; run the line in a terminal, or open $BASE/"
+  fi
+  printf 'Onboarding token (not shown as you type): ' >"$tty"
+  stty -echo <"$tty" 2>/dev/null || true
+  trap 'stty echo <"$tty" 2>/dev/null || true' EXIT INT TERM
+  token=''
+  IFS= read -r token <"$tty" || true
+  stty echo <"$tty" 2>/dev/null || true
+  trap - EXIT INT TERM
+  printf '\n' >"$tty"
+  QITS_ONBOARDING_TOKEN="$token"
+  unset token
+  export QITS_ONBOARDING_TOKEN
+}
+
+# check_token refuses anything that is not of the token form, naming no part of it.
+check_token() {
+  case "$QITS_ONBOARDING_TOKEN" in
+    qits_onb_[pdwt]_*) ;;
+    '') die "no token given; nothing was done." ;;
+    *) die "that is not an onboarding token: one starts with qits_onb_ (paste the whole token)." ;;
+  esac
+  case "$QITS_ONBOARDING_TOKEN" in
+    *[!A-Za-z0-9_-]*) die "that is not an onboarding token: it carries a character no token has." ;;
+  esac
+  [ "${#QITS_ONBOARDING_TOKEN}" -eq 54 ] || die "that is not an onboarding token: one is 54 characters long."
+}
+
+# host_name is this host's short name as a DNS label, or $1 when nothing is left of it.
+host_name() {
+  n="$(hostname -s 2>/dev/null || uname -n 2>/dev/null || true)"
+  n="$(printf '%s' "${n%%.*}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9-' '-' | cut -c1-63 | sed 's/^-*//; s/-*$//')"
+  if [ -n "$n" ]; then printf '%s' "$n"; else printf '%s' "$1"; fi
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 -r "$1" | cut -d' ' -f1
+  else
+    die "no sha256sum, shasum or openssl to check the download with; install one and run again."
+  fi
+}
+
+# ---- t: a node --------------------------------------------------------------------------------
+
+node() {
+  [ "$(id -u)" = 0 ] || die "a node's line runs as root; paste the whole line from $TARGETS_PAGE, with sudo."
+  command -v systemctl >/dev/null 2>&1 || die "no systemd, so this host cannot run the node tunnel."
+
+  bin="${QITS_NODE_TUNNEL_BIN:-/usr/local/bin/qits-node-tunnel}"
+  echo "Downloading qits-node-tunnel..."
+  if ! curl -fsSL "$BASE/qits-node-tunnel" -o "$bin.new"; then
+    rm -f "$bin.new"
+    die "could not download qits-node-tunnel from $BASE/qits-node-tunnel; try again in a minute."
+  fi
+  chmod 0755 "$bin.new" && mv -f "$bin.new" "$bin"
+
+  name="${QITS_ONBOARDING_NAME:-$(host_name node)}"
+  echo "Joining the private network as $name..."
+  # The token goes in the environment (QITS_ONBOARDING_TOKEN), never on the command line.
+  if ! "$bin" redeem --url "$BASE" --name "$name"; then
+    die "the node could not redeem its token. If it was refused (used, expired or revoked), paste a fresh line from $TARGETS_PAGE."
+  fi
+
+  echo "Waiting for qits-system over the tunnel..."
+  waited=0
+  until curl -fsS -o /dev/null "$SYSTEM_URL/q/health/ready" 2>/dev/null; do
+    if [ "$waited" -ge 60 ]; then
+      die "the tunnel is up but $SYSTEM_URL does not answer after 60 s; check \`systemctl status qits-node-tunnel\`."
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+
+  if [ -z "${QITS_SYSTEM_RUNNER_REGISTRATION_TOKEN:-}" ]; then
+    echo "This node is on the private network. The line named no runner (QITS_SYSTEM_RUNNER_*), so nothing more is installed."
+    return 0
+  fi
+  echo "Installing the runner..."
+  # qits-system's own install script, which reads the runner's values from this environment. The
+  # registration token goes to curl on stdin, never on its command line.
+  script="$(mktemp)"
+  if ! printf 'Authorization: Bearer %s\n' "$QITS_SYSTEM_RUNNER_REGISTRATION_TOKEN" \
+      | curl -fsSL -H @- "$SYSTEM_URL/api/targets/install.sh" -o "$script"; then
+    rm -f "$script"
+    die "could not download the runner's install script from $SYSTEM_URL; paste a fresh line from $TARGETS_PAGE."
+  fi
+  status=0
+  sh "$script" || status=$?
+  rm -f "$script"
+  [ "$status" -eq 0 ] || exit "$status"
+}
+
+# ---- w, d, p: a workstation -------------------------------------------------------------------
+
+workstation() {
+  kind="$1"
+  os="$(uname -s 2>/dev/null || echo unknown)"
+  case "$os" in
+    Linux) ;;
+    *) die "there is no qits CLI for $os yet; open $BASE/ in a browser, or use the qits app." ;;
+  esac
+
+  dir="${QITS_INSTALL_DIR:-$HOME/.local/bin}"
+  mkdir -p "$dir" || die "could not make $dir; set QITS_INSTALL_DIR to a directory you may write."
+  tmp="$(mktemp "$dir/.qits.XXXXXX")"
+  trap 'rm -f "$tmp"' EXIT
+
+  echo "Downloading the qits CLI..."
+  want="$(curl -fsSL "$CLI_URL.json" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9A-Fa-f]\{64\}\)".*/\1/p' | head -n 1)" || true
+  [ -n "$want" ] || die "could not read the qits CLI's sha256 from $CLI_URL.json; nothing was installed."
+  curl -fsSL "$CLI_URL" -o "$tmp" || die "could not download the qits CLI from $CLI_URL; nothing was installed."
+  got="$(sha256_of "$tmp" | tr 'A-F' 'a-f')"
+  want="$(printf '%s' "$want" | tr 'A-F' 'a-f')"
+  if [ "$got" != "$want" ]; then
+    die "the downloaded qits CLI does not match its sha256 (got $got, want $want); nothing was installed."
+  fi
+  chmod +x "$tmp"
+  "$tmp" --help >/dev/null 2>&1 || die "the downloaded qits CLI does not run on this system; nothing was installed. Open $BASE/ instead."
+  mv -f "$tmp" "$dir/qits"
+  trap - EXIT
+  echo "Installed qits to $dir/qits."
+  case ":${PATH}:" in
+    *":${dir}:"*) ;;
+    *)
+      echo "$dir is not on PATH. Add it:"
+      echo
+      echo "  echo 'export PATH=\"\$PATH:$dir\"' >> ~/.bashrc"
+      echo
+      echo "Using zsh? Add the same line to ~/.zshrc instead. Then open a new shell."
+      ;;
+  esac
+
+  conf="${XDG_CONFIG_HOME:-$HOME/.config}/qits/wg-qits.conf"
+  mkdir -p "$(dirname "$conf")"
+  name="${QITS_ONBOARDING_NAME:-$(host_name workstation)}"
+  echo "Redeeming the token for $name..."
+  # The token goes in the environment (QITS_ONBOARDING_TOKEN), never on the command line.
+  if ! "$dir/qits" onboarding redeem --name "$name" --out "$conf"; then
+    die "the redeem failed (see above). If $REFUSED."
+  fi
+
+  echo
+  echo "The tunnel's config is in $conf."
+  echo "Next:"
+  echo "  1. Bring the tunnel up: sudo wg-quick up $conf"
+  echo "     (or import the file into the WireGuard app)."
+  echo "  2. Sign in: qits login"
+  if [ "$kind" = p ]; then
+    echo "  3. Register your account: open the registration link printed above in a browser, once the tunnel is up."
+  fi
+}
+
+main() {
+  read_token
+  check_token
+  rest="${QITS_ONBOARDING_TOKEN#qits_onb_}"
+  kind="${rest%%_*}"
+  unset rest
+  case "$kind" in
+    t) node ;;
+    w | d | p) workstation "$kind" ;;
+    *) die "that is not an onboarding token." ;;
+  esac
+}
+
+main "$@"

@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>qits onboarding</title>
+<!--
+  qits-onboarding's redeem page (qits-4239), served at https://public.qits.<domain>/onboarding/.
+  Static: everything it needs is inline, it fetches nothing but its own redeem. qits-public serves it
+  sandboxed (allow-scripts allow-forms): an opaque origin, so the redeem's fetch carries Origin: null,
+  and no downloads, so the config is shown and copied rather than saved.
+
+  THE PRIVATE KEY NEVER LEAVES THIS PAGE. It is made here with WebCrypto, kept in one variable,
+  written into the config shown below, and nowhere else: the redeem body is {token, publicKey, name}
+  (internal/public's test reads this script and holds it to that), and nothing is stored.
+-->
+<style>
+:root {
+  --bg: #f6f7f9; --fg: #16181d; --muted: #5b6270; --card: #ffffff; --line: #d9dde4;
+  --accent: #2557d6; --accent-fg: #ffffff; --bad: #b42318; --good: #12783d; --code: #f0f2f5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111318; --fg: #e8eaee; --muted: #9aa1ad; --card: #1a1d24; --line: #2c313b;
+    --accent: #7aa2ff; --accent-fg: #0b0d12; --bad: #ff8a80; --good: #6fd49a; --code: #22262e;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 44rem; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 1.5rem; margin: 0 0 4px; }
+h2 { font-size: 1.1rem; margin: 0 0 12px; }
+p { margin: 0 0 12px; }
+.lead { color: var(--muted); margin-bottom: 20px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 16px; margin-bottom: 16px; }
+label { display: block; font-weight: 600; margin: 12px 0 4px; }
+label:first-of-type { margin-top: 0; }
+.hint { color: var(--muted); font-size: 0.875rem; font-weight: 400; }
+input[type=text], input[type=password], select, textarea {
+  width: 100%; font: inherit; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+textarea { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  min-height: 15rem; resize: vertical; white-space: pre; }
+button { font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; padding: 8px 16px;
+  border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); margin-top: 16px; }
+button.quiet { background: transparent; color: var(--accent); }
+button:disabled { opacity: 0.6; cursor: default; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.error { color: var(--bad); font-weight: 600; margin-top: 12px; }
+.ok { color: var(--good); font-weight: 600; }
+.qr { display: flex; justify-content: center; margin: 16px 0 4px; }
+.qr svg { width: min(100%, 22rem); height: auto; background: #fff; border-radius: 6px; }
+code, .addr { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.875rem;
+  background: var(--code); border-radius: 4px; padding: 1px 4px; overflow-wrap: anywhere; }
+a { color: var(--accent); }
+ol { padding-left: 1.25rem; margin: 0 0 12px; }
+li { margin-bottom: 6px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Join the qits network</h1>
+  <p class="lead">Redeem your onboarding token for a WireGuard tunnel to the platform's private network.
+    Your device makes its own key, here in this page; the key never leaves it.</p>
+
+  <section id="redeem-step">
+    <h2>1. Redeem the token</h2>
+    <form id="redeem-form" autocomplete="off">
+      <label for="token">Onboarding token <span class="hint">starts with qits_onb_</span></label>
+      <input id="token" name="token" type="password" spellcheck="false" autocapitalize="off" required>
+      <label for="name">Device name <span class="hint">lower-case letters, digits and dashes, such as pixel-8</span></label>
+      <input id="name" name="name" type="text" value="device" spellcheck="false" autocapitalize="off"
+             pattern="[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?" maxlength="63" required>
+      <button id="redeem-button" type="submit">Redeem</button>
+      <p id="redeem-error" class="error" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <section id="config-step" hidden>
+    <h2>2. Bring up the tunnel</h2>
+    <p class="ok" id="redeemed-note"></p>
+    <p>Scan the code with the WireGuard app, or copy the config into it. The private key is in this
+      config and nowhere else: this page keeps no copy, so save it before you leave.</p>
+    <div class="qr" id="qr" aria-label="The config as a QR code for the WireGuard app"></div>
+    <label for="flavour">Config for</label>
+    <select id="flavour">
+      <option value="app" selected>The WireGuard app (Android, iOS, macOS, Windows)</option>
+      <option value="linux">Linux wg-quick (split DNS with systemd-resolved)</option>
+    </select>
+    <label for="config">WireGuard config</label>
+    <textarea id="config" readonly spellcheck="false"></textarea>
+    <div class="row">
+      <button id="copy-button" type="button">Copy the config</button>
+      <span id="copy-note" class="hint" aria-live="polite"></span>
+    </div>
+    <p class="hint" id="linux-hint" hidden>Linux: save it as <code>/etc/wireguard/qits.conf</code>
+      (mode 0600), then run <code>sudo wg-quick up qits</code>.</p>
+  </section>
+
+  <section id="next-step" hidden>
+    <h2>3. Next</h2>
+    <div id="next-person" hidden>
+      <p>Register your account: <a id="register-link" href="#" rel="noreferrer">open the registration page</a>.
+        Open it <strong>after the tunnel is up</strong>; it is on the private network.</p>
+    </div>
+    <div id="next-signin" hidden>
+      <p>With the tunnel up, <a id="signin-link" href="#" rel="noreferrer">sign in</a>.</p>
+    </div>
+    <div id="next-target" hidden>
+      <p>This was a node's token. A node joins with its one-line install, not this page.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Apps and tools</h2>
+    <p>The qits app for Android: <a id="apk-link" href="#" rel="noreferrer">download the APK</a><br>
+      <span class="addr" id="apk-addr"></span></p>
+    <p>The qits CLI for Linux: <a id="cli-link" href="#" rel="noreferrer">download qits</a><br>
+      <span class="addr" id="cli-addr"></span></p>
+    <p class="hint">If a download does not start from this page, copy its address into a new tab.
+      On a workstation the one line does it all: <code id="line"></code></p>
+  </section>
+</main>
+
+<script id="cfg" type="application/json">{{CONFIG}}</script>
+<script>
+{{QRCODE}}
+</script>
+<script>
+(function () {
+  "use strict";
+
+  var cfg = JSON.parse(document.getElementById("cfg").textContent);
+  function $(id) { return document.getElementById(id); }
+
+  // ---- the static links
+  $("apk-link").href = cfg.apk; $("apk-addr").textContent = cfg.apk;
+  $("cli-link").href = cfg.cli; $("cli-addr").textContent = cfg.cli;
+  $("line").textContent = "curl -fsSL " + cfg.base + " | sh";
+
+  // ---- the token from the address: #t=<token>. The fragment never reaches a server; take it out
+  // of the address bar all the same, so it is not left in the history.
+  var fromHash = /(?:^#|&)t=([^&]+)/.exec(location.hash || "");
+  if (fromHash) {
+    $("token").value = decodeURIComponent(fromHash[1]);
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* sandboxed */ }
+  }
+  if (/^qits_onb_t_/.test($("token").value)) { $("name").value = "node"; }
+
+  // ---- keys: X25519 from WebCrypto, each half as wg prints it (base64 over 32 bytes). Ported from
+  // qits-landing-app's core/network-access/wireguard-keys.ts.
+  function toBase64(bytes) {
+    var binary = "";
+    for (var i = 0; i < bytes.length; i++) { binary += String.fromCharCode(bytes[i]); }
+    return btoa(binary);
+  }
+  function fromBase64Url(text) {
+    var b64 = text.replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) { b64 += "="; }
+    var binary = atob(b64), out = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) { out[i] = binary.charCodeAt(i); }
+    return out;
+  }
+  function makeKeys() {
+    var subtle = window.crypto && window.crypto.subtle;
+    if (!subtle) { return Promise.reject(new Error("no-webcrypto")); }
+    return subtle.generateKey({ name: "X25519" }, true, ["deriveBits"]).then(function (pair) {
+      return Promise.all([subtle.exportKey("raw", pair.publicKey), subtle.exportKey("jwk", pair.privateKey)]);
+    }).then(function (exported) {
+      var pub = new Uint8Array(exported[0]);
+      var priv = exported[1].d ? fromBase64Url(exported[1].d) : new Uint8Array(0);
+      if (pub.length !== 32 || priv.length !== 32) { throw new Error("bad-key"); }
+      return { publicKey: toBase64(pub), privateKey: toBase64(priv) };
+    });
+  }
+
+  // ---- the config, exactly as network-access's PeerConfig renders it (render and renderApp),
+  // with the private key filled in here.
+  function allowedIps(edge) {
+    var out = edge.dnsAddress + "/32";
+    (edge.routedCidrs || []).forEach(function (cidr) { out += ", " + cidr; });
+    return out;
+  }
+  function render(flavour, answer, name, privateKey) {
+    var e = answer.edge;
+    var kind = answer.kind === "TARGET" ? "NODE" : "DEVICE";
+    var head = "# qits network access: " + name + " (" + answer.peerId + "), " + kind + "\n";
+    var peer = "\n[Peer]\nPublicKey = " + e.publicKey + "\nEndpoint = " + e.publicAddress + ":" + e.listenPort +
+      "\nAllowedIPs = " + allowedIps(e) + "\n";
+    if (flavour === "linux") {
+      return head +
+        "# Linux: save as /etc/wireguard/qits.conf, then `wg-quick up qits`. Needs systemd-resolved for split DNS.\n" +
+        "[Interface]\nPrivateKey = " + privateKey + "\nAddress = " + answer.tunnelIp + "/32\nMTU = " + e.mtu + "\n" +
+        "PostUp = resolvectl dns %i " + e.dnsAddress + "; resolvectl domain %i ~" + e.domain + "\n" +
+        "PreDown = resolvectl revert %i\n" + peer;
+    }
+    return head + "[Interface]\nPrivateKey = " + privateKey + "\nAddress = " + answer.tunnelIp + "/32\nDNS = " +
+      e.dnsAddress + "\nMTU = " + e.mtu + "\n" + peer;
+  }
+
+  // ---- the QR code, as SVG
+  function qrSvg(text) {
+    var qr = new window.QRCode(-1, window.QRErrorCorrectLevel.L);
+    qr.addData(text);
+    qr.make();
+    var n = qr.getModuleCount(), quiet = 4, size = n + 2 * quiet, d = "";
+    for (var r = 0; r < n; r++) {
+      for (var c = 0; c < n; c++) {
+        if (qr.isDark(r, c)) { d += "M" + (c + quiet) + " " + (r + quiet) + "h1v1h-1z"; }
+      }
+    }
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 " + size + " " + size);
+    svg.setAttribute("shape-rendering", "crispEdges");
+    var bg = document.createElementNS(ns, "rect");
+    bg.setAttribute("width", size); bg.setAttribute("height", size); bg.setAttribute("fill", "#fff");
+    var path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d); path.setAttribute("fill", "#000");
+    svg.appendChild(bg); svg.appendChild(path);
+    return svg;
+  }
+
+  function messageFor(status, body) {
+    switch (status) {
+      case 403: return "This onboarding token was refused (used, expired or revoked); ask for a fresh one.";
+      case 409: return "This device name is taken. Choose another name and redeem again.";
+      case 400: return "The request was refused: " + ((body && body.detail) || "check the token and the name") + ".";
+      case 413: return "The request is too large.";
+      case 503: return "The platform cannot finish this right now. Try again in a few seconds; the token is still good.";
+    }
+    return "The redeem failed (" + status + "). Try again in a few seconds.";
+  }
+
+  var shown = null; // {answer, name, privateKey} once redeemed
+
+  function showConfig() {
+    var flavour = $("flavour").value;
+    $("config").value = render(flavour, shown.answer, shown.name, shown.privateKey);
+    $("linux-hint").hidden = flavour !== "linux";
+  }
+
+  function redeemed(answer, name, privateKey) {
+    shown = { answer: answer, name: name, privateKey: privateKey };
+    $("redeem-step").hidden = true;
+    $("config-step").hidden = false;
+    $("next-step").hidden = false;
+    $("redeemed-note").textContent = "Redeemed: " + name + " has the address " + answer.tunnelIp + ".";
+    showConfig();
+    var qr = $("qr");
+    while (qr.firstChild) { qr.removeChild(qr.firstChild); }
+    try { qr.appendChild(qrSvg(render("app", answer, name, privateKey))); }
+    catch (e) { qr.textContent = "The QR code could not be drawn; copy the config instead."; }
+    var next = answer.next || {};
+    if (answer.kind === "PERSON" && next.register) {
+      $("register-link").href = next.register; $("next-person").hidden = false;
+    } else if (answer.kind === "TARGET") {
+      $("next-target").hidden = false;
+    } else if (next.idp) {
+      $("signin-link").href = next.idp; $("next-signin").hidden = false;
+    }
+  }
+
+  function fail(text) {
+    var el = $("redeem-error");
+    el.textContent = text; el.hidden = false;
+    $("redeem-button").disabled = false;
+  }
+
+  $("redeem-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    $("redeem-error").hidden = true;
+    var token = $("token").value.trim();
+    var name = $("name").value.trim().toLowerCase();
+    if (!/^qits_onb_[pdwt]_/.test(token)) { fail("That is not an onboarding token: it starts with qits_onb_."); return; }
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
+      fail("The name must be lower-case letters, digits and inner dashes, at most 63."); return;
+    }
+    $("redeem-button").disabled = true;
+    makeKeys().then(function (keys) {
+      // The ONE request this page makes. Its body is the token, the PUBLIC key and the name.
+      var body = JSON.stringify({ token: token, publicKey: keys.publicKey, name: name });
+      return fetch("redeem", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: body,
+        credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer"
+      }).then(function (res) {
+        return res.json().catch(function () { return null; }).then(function (answer) {
+          if (res.status !== 201 || !answer || !answer.edge) { fail(messageFor(res.status, answer)); return; }
+          redeemed(answer, name, keys.privateKey);
+        });
+      }, function () {
+        fail("The platform could not be reached. Check the connection and try again.");
+      });
+    }, function () {
+      fail("This browser cannot make a WireGuard key (it has no X25519 in WebCrypto). " +
+        "Use a current Chrome, Firefox or Safari, or the qits app.");
+    });
+  });
+
+  $("flavour").addEventListener("change", function () { if (shown) { showConfig(); } });
+
+  $("copy-button").addEventListener("click", function () {
+    var text = $("config").value;
+    function selected() {
+      var area = $("config");
+      area.focus(); area.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      $("copy-note").textContent = ok ? "Copied." : "Selected: copy it with your keyboard.";
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { $("copy-note").textContent = "Copied."; }, selected);
+    } else {
+      selected();
+    }
+  });
+})();
+</script>
+</body>
+</html>

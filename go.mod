@@ -7,7 +7,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/pact-foundation/pact-go/v2 v2.9.1
 	qits.wohlben.eu/qits-certificates-golden-masters v0.20261218.144305
-	qits.wohlben.eu/qits-idp-golden-masters v0.20261218.200539
+	qits.wohlben.eu/qits-idp-golden-masters v0.20261219.212634
 	qits.wohlben.eu/qits-integrations-golib v0.20261219.152252
 	qits.wohlben.eu/qits-system-golden-masters v0.20261218.211900
 )
@@ -22,6 +22,7 @@ require (
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0 // indirect
 	github.com/hashicorp/go-version v1.9.0 // indirect
 	github.com/hashicorp/logutils v1.0.0 // indirect
+	github.com/hashicorp/yamux v0.1.2 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect

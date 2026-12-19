@@ -1,0 +1,13 @@
+# What this application may claim on qits-public, the platform's public host
+# https://public.qits.<domain>/ (qits-4239). qits-deployments reads it at the release tag and
+# grants the prefix to this application's tasks; the service claims it itself with
+# qits-integrations-golib publicclaim, over its workload certificate (main.go startPublicClaim),
+# behind QITS_PUBLIC_CLAIM_ENABLED. A refused file claims nothing and never fails the deployment.
+#
+# /onboarding: anonymous, the public routes only (internal/public, its own mux): GET /onboarding
+# (the one-line script, or 308 to the page for a browser), GET /onboarding/ (the redeem page),
+# POST and OPTIONS /onboarding/redeem, GET /onboarding/qits-node-tunnel. Everything else under
+# the prefix is 404, /onboarding/api and /onboarding/q above all. No cookies.
+version: 1
+claims:
+  - prefix: /onboarding

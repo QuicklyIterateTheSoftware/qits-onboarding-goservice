@@ -27,8 +27,7 @@ type Config struct {
 	TLSAddr         string
 	DBRetryDeadline time.Duration
 	Ingress         IngressConfig
-	// PublicClaim switches the claim of /onboarding on qits-public; the claim
-	// itself comes with qits-4239.
+	// PublicClaim switches the claim of /onboarding on qits-public.
 	PublicClaim bool
 	// PublicBase is the public page and one-line script, written into every
 	// mint answer: <base>/#t=<token>, <base>/redeem, curl -fsSL <base> | sh.
@@ -41,6 +40,15 @@ type Config struct {
 	NetworkAccessURL string
 	IdpURL           string
 	SystemURL        string
+	// The addresses the public side hands out, each derived from the domain:
+	// the sign-in (next.idp, and the base of next.register), the qits CLI and
+	// the Android app on qits-public, the system service a node reaches over
+	// its new tunnel and the page a target's line comes from.
+	SignInURL      string
+	CLIURL         string
+	APKURL         string
+	SystemPageURL  string
+	TargetsPageURL string
 }
 
 // MinTTL is the shortest lifetime a mint may name.
@@ -65,6 +73,11 @@ func Defaults(domain string) Config {
 		c.NetworkAccessURL = "https://network-access.qits." + domain + "/network-access"
 		c.IdpURL = "https://idp.qits." + domain + "/idp"
 		c.SystemURL = "https://system.qits." + domain + "/system"
+		c.SignInURL = "https://idp.qits." + domain + "/idp"
+		c.CLIURL = "https://public.qits." + domain + "/artifacts/public/cli/qits/latest"
+		c.APKURL = "https://public.qits." + domain + "/artifacts/public/apk/qits-landing-kotlinapp/latest"
+		c.SystemPageURL = "https://system.qits." + domain + "/system"
+		c.TargetsPageURL = "https://landing.qits." + domain + "/system/targets"
 	}
 	return c
 }

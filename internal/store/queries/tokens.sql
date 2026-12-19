@@ -23,3 +23,15 @@ LIMIT @max_rows;
 UPDATE ob_token SET revoked_at = @now::timestamptz, revoked_by = @revoked_by
 WHERE id = @id AND revoked_at IS NULL AND redeemed_at IS NULL AND expires_at > @now::timestamptz
 RETURNING *;
+
+-- name: LockTokenByHash :one
+-- The redeem's first step: the token row, locked until the transaction ends, so a
+-- parallel second redeem waits here and then reads it REDEEMED.
+SELECT * FROM ob_token WHERE token_hash = @token_hash FOR UPDATE;
+
+-- name: MarkRedeemed :one
+-- The redeem's last step, inside the transaction that holds the row's lock.
+UPDATE ob_token SET redeemed_at = @now::timestamptz, peer_id = @peer_id, peer_name = @peer_name,
+                    register_token_id = sqlc.narg('register_token_id')
+WHERE id = @id AND redeemed_at IS NULL AND revoked_at IS NULL
+RETURNING *;

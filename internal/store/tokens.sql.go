@@ -155,6 +155,84 @@ func (q *Queries) ListTokens(ctx context.Context, arg ListTokensParams) ([]ObTok
 	return items, nil
 }
 
+const lockTokenByHash = `-- name: LockTokenByHash :one
+SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by FROM ob_token WHERE token_hash = $1 FOR UPDATE
+`
+
+// The redeem's first step: the token row, locked until the transaction ends, so a
+// parallel second redeem waits here and then reads it REDEEMED.
+func (q *Queries) LockTokenByHash(ctx context.Context, tokenHash []byte) (ObToken, error) {
+	row := q.db.QueryRow(ctx, lockTokenByHash, tokenHash)
+	var i ObToken
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.TokenHash,
+		&i.Label,
+		&i.OwnerUserID,
+		&i.TargetID,
+		&i.MintedBy,
+		&i.MintedAt,
+		&i.ExpiresAt,
+		&i.RedeemedAt,
+		&i.PeerID,
+		&i.PeerName,
+		&i.RegisterTokenID,
+		&i.AdoptedUserID,
+		&i.AdoptedAt,
+		&i.RevokedAt,
+		&i.RevokedBy,
+	)
+	return i, err
+}
+
+const markRedeemed = `-- name: MarkRedeemed :one
+UPDATE ob_token SET redeemed_at = $1::timestamptz, peer_id = $2, peer_name = $3,
+                    register_token_id = $4
+WHERE id = $5 AND redeemed_at IS NULL AND revoked_at IS NULL
+RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by
+`
+
+type MarkRedeemedParams struct {
+	Now             time.Time
+	PeerID          *string
+	PeerName        *string
+	RegisterTokenID *string
+	ID              string
+}
+
+// The redeem's last step, inside the transaction that holds the row's lock.
+func (q *Queries) MarkRedeemed(ctx context.Context, arg MarkRedeemedParams) (ObToken, error) {
+	row := q.db.QueryRow(ctx, markRedeemed,
+		arg.Now,
+		arg.PeerID,
+		arg.PeerName,
+		arg.RegisterTokenID,
+		arg.ID,
+	)
+	var i ObToken
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.TokenHash,
+		&i.Label,
+		&i.OwnerUserID,
+		&i.TargetID,
+		&i.MintedBy,
+		&i.MintedAt,
+		&i.ExpiresAt,
+		&i.RedeemedAt,
+		&i.PeerID,
+		&i.PeerName,
+		&i.RegisterTokenID,
+		&i.AdoptedUserID,
+		&i.AdoptedAt,
+		&i.RevokedAt,
+		&i.RevokedBy,
+	)
+	return i, err
+}
+
 const revokeActiveToken = `-- name: RevokeActiveToken :one
 UPDATE ob_token SET revoked_at = $1::timestamptz, revoked_by = $2
 WHERE id = $3 AND revoked_at IS NULL AND redeemed_at IS NULL AND expires_at > $1::timestamptz

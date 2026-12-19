@@ -3,7 +3,7 @@
 # The application qits-onboarding: onboarding.qits.<domain>, its own database
 # qits_onboarding and its own idp client (qits:system), which is also the
 # recovery path when nothing connects (README.md). No eventstream. The public
-# claim of /onboarding on qits-public comes with qits-4239.
+# claim of /onboarding on qits-public is .config/qits/public.yml (qits-4239).
 
 application: qits-onboarding
 host: onboarding

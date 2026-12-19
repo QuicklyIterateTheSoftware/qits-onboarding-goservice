@@ -138,12 +138,17 @@ type TargetChecker interface {
 	Target(ctx context.Context, id string) (*clients.Target, error)
 }
 
-// Service mints, lists and revokes tokens.
+// Service mints, lists, revokes and redeems tokens.
 type Service struct {
 	Queries *store.Queries
 	Audit   *audit.Recorder
 	Targets TargetChecker
 	Config  config.Config
+	// Pool opens the redeem's transaction; Tunnels and Registers are the
+	// network-access and qits-idp doors it calls.
+	Pool      TxBeginner
+	Tunnels   Tunnels
+	Registers RegisterTokens
 	// Random is where token bytes come from; crypto/rand when nil.
 	Random io.Reader
 	// Now is the clock; time.Now when nil.

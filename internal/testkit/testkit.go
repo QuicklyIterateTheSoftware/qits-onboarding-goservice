@@ -1,6 +1,7 @@
 // Package testkit is the test harness: a migrated database on an embedded
-// Postgres (pgtest), a fake qits-idp, a fake qits-system and the whole API on
-// an httptest server, with the service's log captured.
+// Postgres (pgtest), a fake qits-idp, a fake qits-system, a fake
+// network-access, and the private API and the public side each on an
+// httptest server, with the service's log captured.
 package testkit
 
 import (
@@ -31,11 +32,13 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 	"qits.wohlben.eu/qits-integrations-golib/health"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/api"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/config"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/public"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/tokens"
 	"qits.wohlben.eu/qits-onboarding-goservice/migrations"
@@ -84,11 +87,30 @@ func OpenDB(t *testing.T) *db.Pool {
 	return pool
 }
 
-// Idp is a fake qits-idp signing RS256 tokens.
+// Idp is a fake qits-idp signing RS256 tokens and minting register tokens.
 type Idp struct {
 	URL string
 	key *rsa.PrivateKey
+
+	mu        sync.Mutex
+	down      bool
+	registers []string // the Authorization of each register token mint
 }
+
+// RegisterToken is the register token the fake qits-idp mints, every time.
+const RegisterToken = "opaque-register-token"
+
+// RegisterTokenDown makes the register token mint answer 503.
+func (i *Idp) RegisterTokenDown(down bool) { i.mu.Lock(); i.down = down; i.mu.Unlock() }
+
+// RegisterTokenMints are the Authorization headers of the mints so far.
+func (i *Idp) RegisterTokenMints() []string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return append([]string(nil), i.registers...)
+}
+
+func (i *Idp) reset() { i.mu.Lock(); i.down, i.registers = false, nil; i.mu.Unlock() }
 
 // NewIdp starts a fake qits-idp for t.
 func NewIdp(t testing.TB) *Idp {
@@ -111,6 +133,19 @@ func NewIdp(t testing.TB) *Idp {
 			"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
 			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
 		}}})
+	})
+	mux.HandleFunc("POST /idp/api/register-tokens", func(w http.ResponseWriter, r *http.Request) {
+		idp.mu.Lock()
+		idp.registers = append(idp.registers, r.Header.Get("Authorization"))
+		down := idp.down
+		idp.mu.Unlock()
+		if down {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": ids.New().String(), "token": RegisterToken, "createdAt": time.Now().UTC().Format(time.RFC3339)})
 	})
 	return idp
 }
@@ -215,14 +250,20 @@ func (c *Counter) Reset() { c.mu.Lock(); c.n = 0; c.mu.Unlock() }
 
 // Env is the running service.
 type Env struct {
-	Pool    *db.Pool
-	Queries *store.Queries
-	Tokens  *tokens.Service
-	Idp     *Idp
-	System  *System
-	Random  *Counter
-	URL     string
-	Config  config.Config
+	Pool          *db.Pool
+	Queries       *store.Queries
+	Tokens        *tokens.Service
+	Idp           *Idp
+	System        *System
+	NetworkAccess *NetworkAccess
+	Helper        *StaticHelper
+	Random        *Counter
+	// URL is the private API, PublicURL the public side (what qits-public
+	// reaches), ContractURL both, as the golden masters replay them.
+	URL         string
+	PublicURL   string
+	ContractURL string
+	Config      config.Config
 
 	logMu sync.Mutex
 	logs  bytes.Buffer
@@ -232,23 +273,67 @@ type Env struct {
 func Start(t *testing.T) *Env {
 	t.Helper()
 	pool := OpenDB(t)
-	cfg := config.Defaults("")
-	cfg.PublicBase = PublicBase
-	env := &Env{Pool: pool, Queries: store.New(pool), Idp: NewIdp(t), System: NewSystem(t), Random: &Counter{}}
+	cfg := config.Defaults(Domain)
+	env := &Env{Pool: pool, Queries: store.New(pool), Idp: NewIdp(t), System: NewSystem(t),
+		NetworkAccess: NewNetworkAccess(t), Helper: &StaticHelper{}, Random: &Counter{}}
 	cfg.SystemURL = env.System.URL
+	cfg.IdpURL = env.Idp.URL
+	cfg.NetworkAccessURL = env.NetworkAccess.URL
 	env.Config = cfg
 	log := slog.New(slog.NewJSONHandler(lockedWriter{env}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	recorder := &audit.Recorder{Queries: env.Queries, Log: log}
-	system := clients.NewSystem(cfg.SystemURL, staticToken("onboarding-client-token"))
-	env.Tokens = &tokens.Service{Queries: env.Queries, Audit: recorder, Targets: system, Config: cfg, Random: env.Random}
+	bearer := staticToken(ServiceBearer)
+	env.Tokens = &tokens.Service{Queries: env.Queries, Audit: recorder, Config: cfg, Random: env.Random,
+		Targets:   clients.NewSystem(cfg.SystemURL, bearer),
+		Pool:      pool,
+		Tunnels:   clients.NewNetworkAccess(cfg.NetworkAccessURL, bearer),
+		Registers: clients.NewIdp(cfg.IdpURL, bearer),
+	}
 	var probes health.Registry
 	probes.AddReadiness("database", pool.Ping)
-	h := api.New(api.Deps{Auth: &auth.Validator{IdpURL: env.Idp.URL}, Tokens: env.Tokens, Audit: recorder, Probes: &probes, Log: log})
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	env.URL = srv.URL
+	private := api.New(api.Deps{Auth: &auth.Validator{IdpURL: env.Idp.URL}, Tokens: env.Tokens, Audit: recorder, Probes: &probes, Log: log})
+	pub, err := public.Handler(public.Deps{
+		Links:  public.LinksOf(cfg),
+		Redeem: env.Tokens.Redeem, Helper: env.Helper, Audit: recorder.Record, Log: log,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/onboarding/api/") || strings.HasPrefix(r.URL.Path, "/onboarding/q/") {
+			private.ServeHTTP(w, r)
+			return
+		}
+		pub.ServeHTTP(w, r)
+	})
+	for _, s := range []struct {
+		h   http.Handler
+		url *string
+	}{{private, &env.URL}, {pub, &env.PublicURL}, {both, &env.ContractURL}} {
+		srv := httptest.NewServer(s.h)
+		t.Cleanup(srv.Close)
+		*s.url = srv.URL
+	}
 	return env
 }
+
+// Domain is the harness's QITS_DOMAIN; PublicBase follows from it.
+const Domain = "example.test"
+
+// ServiceBearer is the bearer the service's own clients send in the harness.
+const ServiceBearer = "onboarding-client-token"
+
+// StaticHelper is the node helper's holder: what Set put there.
+type StaticHelper struct {
+	mu sync.Mutex
+	b  []byte
+}
+
+// Set makes the helper b; nil is no helper yet.
+func (h *StaticHelper) Set(b []byte) { h.mu.Lock(); h.b = b; h.mu.Unlock() }
+
+// Bytes is the helper.
+func (h *StaticHelper) Bytes() []byte { h.mu.Lock(); defer h.mu.Unlock(); return h.b }
 
 type lockedWriter struct{ e *Env }
 
@@ -272,6 +357,9 @@ func (e *Env) Reset(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.System.Reset()
+	e.NetworkAccess.Reset()
+	e.Idp.reset()
+	e.Helper.Set(nil)
 	e.Random.Reset()
 }
 

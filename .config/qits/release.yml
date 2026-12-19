@@ -4,7 +4,7 @@
 archetype: go-service
 
 artifacts:
-  - { type: docker, name: qits/qits-onboarding-goservice, sbom: .sbom/sbom.json }
+  - { type: docker, name: qits/qits-onboarding, sbom: .sbom/sbom.json }
   - { type: docs, name: "@apidocs/qits-onboarding", path: docs/openapi.yml }
 
 # THE CONTRACTS.

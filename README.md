@@ -241,16 +241,22 @@ client's wire alias `dev-qits-onboarding`, and `QITS_RESOURCE_IDP_CLIENT_SECRET`
 A service client minting DEVICE must name `ownerUserId`.
 
 1. Get a shell on the swarm node running the task:
-   `ssh <to confirm live: operator account and node address>`.
+   `ssh root@<the swarm node>` (run live on 2026-12-20 as `root@46.224.171.33`,
+   node `ubuntu-16gb-fsn1-1`).
 2. Find the task's container:
 
    ```sh
    C=$(docker ps -q -f label=com.docker.swarm.service.name=dev-qits-onboarding | head -1)
    ```
 
-3. Find the owner's user id, the qits-idp subject the token is for:
-   `<to confirm live: how to read it with no tunnel, e.g. from qits_idp>`.
-   `OWNER=<that id>`
+3. Find the owner's user id, the qits-idp subject the token is for, from
+   qits-idp's database on the private postgres:
+
+   ```sh
+   P=$(docker ps -q -f label=com.docker.swarm.service.name=dev-qits-oci-postgresql-private | head -1)
+   docker exec "$P" psql -U postgres -d qits_idp_goservice -Atc 'SELECT id, username FROM idp_user'
+   OWNER=<the id of your username>
+   ```
 4. Inside the container, take a token from qits-idp over the overlay and mint
    the DEVICE token from the service itself on `localhost:8080` (the
    credentials stay in the container's environment):
@@ -266,8 +272,9 @@ A service client minting DEVICE must name `ownerUserId`.
        http://localhost:8080/onboarding/api/tokens'
    ```
 
-   `dev-qits-idp-goservice` is qits-idp's task name on the overlay
-   `<to confirm live: or the alias dev-qits-idp>`. The answer is the token,
+   `dev-qits-idp-goservice` is qits-idp's task name on the overlay (the alias
+   `dev-qits-idp` does not resolve); `"$QITS_RESOURCE_IDP_URL/token"` answers
+   too (both checked live on 2026-12-20). The answer is the token,
    shown once: `{id, …, token, pageUrl, redeemUrl, line}`. The row is audited as
    MINT by `dev-qits-onboarding`.
 5. Open `pageUrl` (`https://public.qits.<domain>/onboarding/#t=<token>`) on the

@@ -8,8 +8,9 @@
 <!--
   qits-onboarding's redeem page (qits-4239), served at https://public.qits.<domain>/onboarding/.
   Static: everything it needs is inline, it fetches nothing but its own redeem. qits-public serves it
-  sandboxed (allow-scripts allow-forms): an opaque origin, so the redeem's fetch carries Origin: null,
-  and no downloads, so the config is shown and copied rather than saved.
+  sandboxed (allow-scripts allow-forms allow-downloads): an opaque origin, so the redeem's fetch carries
+  Origin: null, and a download of bytes made here is allowed: the config is shown, copied or saved
+  from a Blob made on this page.
 
   THE PRIVATE KEY NEVER LEAVES THIS PAGE. It is made here with WebCrypto, kept in one variable,
   written into the config shown below, and nowhere else: the redeem body is {token, publicKey, name}
@@ -83,7 +84,7 @@ li { margin-bottom: 6px; }
   <section id="config-step" hidden>
     <h2>2. Bring up the tunnel</h2>
     <p class="ok" id="redeemed-note"></p>
-    <p>Scan the code with the WireGuard app, or copy the config into it. The private key is in this
+    <p>Scan the code with the WireGuard app, or download or copy the config into it. The private key is in this
       config and nowhere else: this page keeps no copy, so save it before you leave.</p>
     <div class="qr" id="qr" aria-label="The config as a QR code for the WireGuard app"></div>
     <label for="flavour">Config for</label>
@@ -94,7 +95,8 @@ li { margin-bottom: 6px; }
     <label for="config">WireGuard config</label>
     <textarea id="config" readonly spellcheck="false"></textarea>
     <div class="row">
-      <button id="copy-button" type="button">Copy the config</button>
+      <button id="download-button" type="button">Download qits.conf</button>
+      <button id="copy-button" type="button" class="quiet">Copy the config</button>
       <span id="copy-note" class="hint" aria-live="polite"></span>
     </div>
     <p class="hint" id="linux-hint" hidden>Linux: save it as <code>/etc/wireguard/qits.conf</code>
@@ -254,7 +256,7 @@ li { margin-bottom: 6px; }
     var qr = $("qr");
     while (qr.firstChild) { qr.removeChild(qr.firstChild); }
     try { qr.appendChild(qrSvg(render("app", answer, name, privateKey))); }
-    catch (e) { qr.textContent = "The QR code could not be drawn; copy the config instead."; }
+    catch (e) { qr.textContent = "The QR code could not be drawn; download or copy the config instead."; }
     var next = answer.next || {};
     if (answer.kind === "PERSON" && next.register) {
       $("register-link").href = next.register; $("next-person").hidden = false;
@@ -302,6 +304,20 @@ li { margin-bottom: 6px; }
   });
 
   $("flavour").addEventListener("change", function () { if (shown) { showConfig(); } });
+
+  // Download: a Blob made here from the text on screen (whichever flavour is selected), saved through a
+  // throwaway <a download>. Client side only: the config holds the private key and goes nowhere else.
+  $("download-button").addEventListener("click", function () {
+    var blob = new Blob([$("config").value], { type: "text/plain" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url; a.download = "qits.conf";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    $("copy-note").textContent = "Saved as qits.conf, if your browser allowed it.";
+  });
 
   $("copy-button").addEventListener("click", function () {
     var text = $("config").value;

@@ -80,6 +80,34 @@ func TestThePageNeverSendsThePrivateKey(t *testing.T) {
 	}
 }
 
+// The config can be saved: a button builds a Blob from the text on screen and
+// clicks a download link, all in the page; nothing else carries the config.
+func TestThePageOffersTheConfigAsADownloadWithoutSendingIt(t *testing.T) {
+	page, script := pageScript(t)
+	for _, want := range []string{`id="download-button"`, "Download qits.conf", `a.download = "qits.conf"`,
+		"URL.createObjectURL(blob)", "URL.revokeObjectURL(url)", `new Blob([$("config").value]`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if strings.Contains(page, "no downloads") {
+		t.Error("the page still says it allows no downloads")
+	}
+	// The one fetch is the redeem; the download handler makes no request.
+	if n := strings.Count(script, "fetch("); n != 1 || !strings.Contains(script, `fetch("redeem"`) {
+		t.Errorf("the page's fetches: %d, want the one to redeem", n)
+	}
+	h := regexp.MustCompile(`(?s)\$\("download-button"\)\.addEventListener.*?\n  \}\);`).FindString(script)
+	if h == "" {
+		t.Fatal("the download handler is not where the test expects it")
+	}
+	for _, banned := range []string{"fetch(", "XMLHttpRequest", "sendBeacon", "keys."} {
+		if strings.Contains(h, banned) {
+			t.Errorf("the download handler uses %q", banned)
+		}
+	}
+}
+
 func TestThePageIsSelfContained(t *testing.T) {
 	page, _ := pageScript(t)
 	for _, external := range []string{"<script src", "@import", "url(http", "https://fonts", "cdn"} {

@@ -120,7 +120,7 @@ the token `ACTIVE`, so the person can try again.
 | 503 `try-again`, `Retry-After: 5` | no edge has reported yet, or qits-network-access or qits-idp is out of reach |
 
 Every answer carries `Access-Control-Allow-Origin: *`: qits-public serves the
-page in a sandbox (`allow-scripts allow-forms`), an opaque origin, so its fetch
+page in a sandbox (`allow-scripts allow-forms allow-downloads`), an opaque origin, so its fetch
 sends `Origin: null`. No credentials are ever involved.
 
 Every redeem writes one `REDEEM` audit row with actor `public`, its outcome and
@@ -133,11 +133,12 @@ bar) or a paste field, makes an X25519 key pair with WebCrypto, sends only
 `{token, publicKey, name}`, and renders the wg-quick config with the private key
 filled in on the device, in the format qits-network-access's `PeerConfig` writes
 (an app flavour with a `DNS` line, a Linux flavour with `resolvectl`): a textarea,
-a copy button and a QR code (`static/qrcode.js`, Kazuhiko Arase's MIT encoder,
+a download button (`qits.conf`, a Blob made in the page), a copy button and a QR code (`static/qrcode.js`, Kazuhiko Arase's MIT encoder,
 vendored with its licence). It links the next step, the Android app
 (`/artifacts/public/apk/qits-landing-kotlinapp/latest`) and the CLI
-(`/artifacts/public/cli/qits/latest`). The sandbox allows no downloads, so the
-config is copied or scanned, never saved.
+(`/artifacts/public/cli/qits/latest`). The sandbox allows downloads (`allow-downloads`), so the
+config can be saved, copied or scanned; the download is built in the page from the
+text shown and never sent anywhere.
 
 **The one-line script** is POSIX `sh`. It reads the token from
 `QITS_ONBOARDING_TOKEN` or asks on `/dev/tty` with echo off, and never puts it in

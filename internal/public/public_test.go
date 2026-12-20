@@ -208,6 +208,51 @@ func TestADeviceTokenBuysATunnel(t *testing.T) {
 	noTokenIn(t, env, secret)
 }
 
+func TestTheClientDecidesTheManagementOfADevicePeer(t *testing.T) {
+	for _, c := range []struct {
+		name, kind string
+		client     *string
+		want       string
+	}{
+		{"qits-app on a DEVICE token is CLIENT", tokens.Device, ptr("qits-app"), "CLIENT"},
+		{"qits-cli on a DEVICE token is CLIENT", tokens.Device, ptr("qits-cli"), "CLIENT"},
+		{"no client is MANUAL", tokens.Device, nil, "MANUAL"},
+		{"an unknown client is MANUAL", tokens.Device, ptr("curl"), "MANUAL"},
+		{"qits-app on a PERSON token is ignored", tokens.Person, ptr("qits-app"), "MANUAL"},
+		{"qits-app on a WORKSTATION token is ignored", tokens.Workstation, ptr("qits-app"), "MANUAL"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := testkit.Start(t)
+			req := tokens.MintRequest{Kind: c.kind, OwnerUserID: "alice"}
+			if c.kind == tokens.Person {
+				req.OwnerUserID = ""
+			}
+			secret, _ := mint(t, env, req)
+			body := map[string]string{"token": secret, "publicKey": pubKey, "name": "pixel-8"}
+			if c.client != nil {
+				body["client"] = *c.client
+			}
+			if a := redeem(t, env, body); a.status != http.StatusCreated {
+				t.Fatalf("redeem: %d %s", a.status, a.raw)
+			}
+			calls := enrollments(env, "enroll")
+			if len(calls) != 1 || calls[0].Body["management"] != c.want {
+				t.Fatalf("the enrollment %+v, want management %s", calls, c.want)
+			}
+			rows := auditOf(t, env)
+			wantDetail := ""
+			if c.want == "CLIENT" {
+				wantDetail = "client=" + *c.client
+			}
+			if len(rows) != 1 || rows[0].Outcome != "OK" || str(rows[0].Detail) != wantDetail {
+				t.Errorf("the audit %+v", rows)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
 func TestAPersonTokenGetsARegisterToken(t *testing.T) {
 	env := testkit.Start(t)
 	secret, id := mint(t, env, tokens.MintRequest{Kind: tokens.Person})

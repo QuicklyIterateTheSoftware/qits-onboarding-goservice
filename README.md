@@ -88,7 +88,7 @@ never serves these routes.
 |---|---|
 | `GET /onboarding` | the one-line script (`text/x-shellscript`); an `Accept` naming `text/html` (a browser) gets 308 to `/onboarding/` |
 | `GET /onboarding/` | the redeem page |
-| `POST /onboarding/redeem` | `{token, publicKey, name}` → 201 `{kind, peerId, tunnelIp, edge, next}`; `OPTIONS` is the CORS preflight |
+| `POST /onboarding/redeem` | `{token, publicKey, name, client?}` → 201 `{kind, peerId, tunnelIp, edge, next}`; `OPTIONS` is the CORS preflight |
 | `GET /onboarding/qits-node-tunnel` | the node helper, from memory; 503 `Retry-After: 30` until the first fetch |
 
 Anything else under the prefix is 404.
@@ -99,8 +99,13 @@ default for a TARGET and required otherwise. In one transaction it locks the
 token row (`SELECT … FOR UPDATE`, so of two parallel redeems one wins), then:
 
 - `DEVICE`, `WORKSTATION`, `PERSON`: qits-network-access
-  `POST /network-access/api/enrollments` `{ownerUserId, name, publicKey, management: MANUAL}`
+  `POST /network-access/api/enrollments` `{ownerUserId, name, publicKey, management}`
   for the token's owner (a PERSON's peer is the sponsor's until the hand-over).
+  `management` is `MANUAL`, except for a `DEVICE` token redeemed with the optional
+  body field `client: "qits-app"` (the qits Android app) or `"qits-cli"`: that peer is
+  `CLIENT`, kept current by a qits client that refreshes its own config. Any other
+  `client`, an unknown one too, is ignored (`MANUAL`); the `OK` audit row of a
+  `CLIENT` redeem says `client=<client>`.
 - `TARGET`: `POST /network-access/api/nodes/{targetId}/join` `{name, publicKey}`.
 - `PERSON` also: qits-idp `POST /idp/api/register-tokens`; `next.register` is
   `https://idp.qits.<domain>/idp/register?token=…`, to open once the tunnel is up.

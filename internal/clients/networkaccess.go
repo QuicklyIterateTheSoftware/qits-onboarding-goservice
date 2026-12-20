@@ -78,10 +78,11 @@ type refusal struct {
 }
 
 // Enroll registers an ACTIVE DEVICE peer for owner: POST /api/enrollments.
-// ErrTaken, ErrNoEdge or ErrRefused (wrapped, with network-access's message)
+// management is the peer's management: MANUAL (the person keeps its
+// config) or CLIENT (a qits client refreshes its own). ErrTaken, ErrNoEdge or ErrRefused (wrapped, with network-access's message)
 // for its refusals; any other failure is an error naming it.
-func (n *NetworkAccess) Enroll(ctx context.Context, owner, name, publicKey string) (*Tunnel, error) {
-	payload, _ := json.Marshal(map[string]string{"ownerUserId": owner, "name": name, "publicKey": publicKey, "management": "MANUAL"})
+func (n *NetworkAccess) Enroll(ctx context.Context, owner, name, publicKey, management string) (*Tunnel, error) {
+	payload, _ := json.Marshal(map[string]string{"ownerUserId": owner, "name": name, "publicKey": publicKey, "management": management})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.BaseURL+"/api/enrollments", bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("network-access could not be asked to enroll: %w", err)

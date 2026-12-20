@@ -195,6 +195,11 @@ components:
           type: string
           pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
           description: "The peer's name, a DNS label. Required for PERSON, DEVICE and WORKSTATION; a TARGET's defaults to node"
+        client:
+          type: string
+          description: "The program redeeming, optional. qits-app (the qits Android app) or qits-cli on a DEVICE token enrolls the peer with management CLIENT, kept current by a qits client itself; anything else, an unknown value too, leaves it MANUAL. Ignored for the other kinds"
+          examples:
+          - qits-app
     Edge:
       type: object
       description: "The edge's tunnel parameters, exactly as qits-network-access answers them (GET /network-access/api/peers/{peerId}/tunnel)"

@@ -59,6 +59,30 @@ type RedeemRequest struct {
 	Token     string `json:"token"`
 	PublicKey string `json:"publicKey"`
 	Name      string `json:"name"`
+	// Client names the program redeeming, optional. "qits-app" (the qits
+	// Android app) or "qits-cli" on a DEVICE token makes the peer managed
+	// CLIENT; anything else, an unknown value too, leaves it MANUAL.
+	Client string `json:"client,omitempty"`
+}
+
+// The Clients that keep their own peer config current.
+const (
+	ClientApp = "qits-app"
+	ClientCLI = "qits-cli"
+)
+
+// Peer managements network-access knows.
+const (
+	ManagementManual = "MANUAL"
+	ManagementClient = "CLIENT"
+)
+
+// managementOf is the management of the peer a redeem of kind enrolls.
+func managementOf(kind, client string) string {
+	if kind == Device && (client == ClientApp || client == ClientCLI) {
+		return ManagementClient
+	}
+	return ManagementManual
 }
 
 // Next is what the person does after the tunnel is up, by kind.
@@ -97,7 +121,7 @@ func (e *TryAgain) Unwrap() error { return e.Err }
 
 // Tunnels are network-access's doors the redeem uses.
 type Tunnels interface {
-	Enroll(ctx context.Context, owner, name, publicKey string) (*clients.Tunnel, error)
+	Enroll(ctx context.Context, owner, name, publicKey, management string) (*clients.Tunnel, error)
 	Join(ctx context.Context, targetID, name, publicKey string) (*clients.Tunnel, error)
 	Revoke(ctx context.Context, peerID string) error
 }
@@ -138,6 +162,9 @@ func (s *Service) Redeem(ctx context.Context, req RedeemRequest) (*Redemption, e
 	switch {
 	case err == nil:
 		entry.Outcome, entry.PeerID = audit.OK, out.Tunnel.PeerID
+		if managementOf(out.Kind, req.Client) == ManagementClient {
+			entry.Detail = "client=" + req.Client
+		}
 	case errors.As(err, &bad):
 		entry.Outcome, entry.Reason, entry.Detail = audit.Refused, audit.ReasonBadRequest, bad.Detail
 	case errors.As(err, &refused):
@@ -209,7 +236,7 @@ func (s *Service) redeem(ctx context.Context, req RedeemRequest) (*Redemption, s
 		if row.OwnerUserID == nil {
 			return nil, row, errors.New("the " + row.Kind + " token names no owner")
 		}
-		tunnel, err = s.Tunnels.Enroll(ctx, *row.OwnerUserID, name, req.PublicKey)
+		tunnel, err = s.Tunnels.Enroll(ctx, *row.OwnerUserID, name, req.PublicKey, managementOf(row.Kind, req.Client))
 	}
 	switch {
 	case errors.Is(err, clients.ErrTaken):

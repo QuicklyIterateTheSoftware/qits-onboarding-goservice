@@ -190,6 +190,37 @@
       ]
     },
     {
+      "name": "an active device token to redeem from the qits app",
+      "slug": "an-active-device-token-to-redeem-from-the-qits-app",
+      "params": {
+        "token": "qits_onb_d_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "redeemToken",
+          "method": "POST",
+          "path": "/onboarding/redeem",
+          "body": {
+            "token": "{token}",
+            "publicKey": "AAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+            "name": "pixel-8",
+            "client": "qits-app"
+          },
+          "status": 201,
+          "file": "an-active-device-token-to-redeem-from-the-qits-app/redeemToken.json",
+          "frozen": {
+            "ids": [
+              "$.peerId"
+            ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "an active device token while no edge has reported itself",
       "slug": "an-active-device-token-while-no-edge-has-reported-itself",
       "params": {

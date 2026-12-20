@@ -74,19 +74,21 @@ func tunnelBody() map[string]any {
 	}
 }
 
-func enrollRequest(b *consumer.V4RequestBuilder) {
+func enrollRequest(b *consumer.V4RequestBuilder) { enrollRequestAs(b, "MANUAL") }
+
+func enrollRequestAs(b *consumer.V4RequestBuilder, management string) {
 	b.Header("Authorization", naBearer)
 	b.Header("Content-Type", matchers.S("application/json"))
 	b.JSONBody(map[string]any{
 		"ownerUserId": matchers.Like("7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"),
 		"name":        matchers.Like("phone"),
 		"publicKey":   matchers.Term(enrollKey, wgKey),
-		"management":  "MANUAL",
+		"management":  management,
 	})
 }
 
 func enroll(ctx context.Context, base string) (*clients.Tunnel, error) {
-	return naClient(base).Enroll(ctx, "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", "phone", enrollKey)
+	return naClient(base).Enroll(ctx, "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", "phone", enrollKey, "MANUAL")
 }
 
 func wantErr(err, want error) error {
@@ -140,6 +142,25 @@ func networkAccessPact() contracts.ConsumerPact {
 			},
 			Call: func(ctx context.Context, base string) error {
 				t, err := enroll(ctx, base)
+				if err == nil && (t.PeerID == "" || len(t.Edge) == 0) {
+					err = fmt.Errorf("no tunnel read: %+v", t)
+				}
+				return err
+			},
+		},
+		{
+			Trigger: redeem, State: aDeviceToEnroll, OperationID: "enrollPeer", Variant: "(managed CLIENT, the qits app)",
+			Params: map[string]any{"ownerUserId": firstID, "publicKey": enrollKey},
+			Client: networkAccessSites + "Enroll",
+			Exchange: func(i *consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
+				return i.WithRequest("POST", "/network-access/api/enrollments", func(b *consumer.V4RequestBuilder) { enrollRequestAs(b, "CLIENT") }).
+					WillRespondWith(201, func(b *consumer.V4ResponseBuilder) {
+						b.Header("Content-Type", jsonType)
+						b.JSONBody(tunnelBody())
+					})
+			},
+			Call: func(ctx context.Context, base string) error {
+				t, err := naClient(base).Enroll(ctx, "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", "phone", enrollKey, "CLIENT")
 				if err == nil && (t.PeerID == "" || len(t.Edge) == 0) {
 					err = fmt.Errorf("no tunnel read: %+v", t)
 				}

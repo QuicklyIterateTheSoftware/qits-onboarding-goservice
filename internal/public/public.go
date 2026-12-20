@@ -270,7 +270,7 @@ func (h *handler) redeem(w http.ResponseWriter, r *http.Request) {
 		err = json.Unmarshal(raw, &req)
 	}
 	if err != nil {
-		const detail = "the body is not JSON {token, publicKey, name} (Content-Type: application/json)"
+		const detail = "the body is not JSON {token, publicKey, name[, client]} (Content-Type: application/json)"
 		h.refuse(r.Context(), detail)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad-request", "detail": detail})
 		return

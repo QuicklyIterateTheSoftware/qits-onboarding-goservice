@@ -106,6 +106,10 @@ func TestThePageOffersTheConfigAsADownloadWithoutSendingIt(t *testing.T) {
 			t.Errorf("the download handler uses %q", banned)
 		}
 	}
+	// A phone browser appends .txt to a text/plain download; the WireGuard app wants .conf.
+	if !strings.Contains(page, `type: "application/octet-stream"`) || strings.Contains(page, `type: "text/plain"`) {
+		t.Errorf("the config download must be application/octet-stream, so phones keep the .conf name")
+	}
 }
 
 func TestThePageIsSelfContained(t *testing.T) {

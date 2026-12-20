@@ -308,7 +308,9 @@ li { margin-bottom: 6px; }
   // Download: a Blob made here from the text on screen (whichever flavour is selected), saved through a
   // throwaway <a download>. Client side only: the config holds the private key and goes nowhere else.
   $("download-button").addEventListener("click", function () {
-    var blob = new Blob([$("config").value], { type: "text/plain" });
+    // application/octet-stream, not text/plain: a phone browser appends .txt to a
+    // text/plain download, and the WireGuard app imports only a .conf file.
+    var blob = new Blob([$("config").value], { type: "application/octet-stream" });
     var url = URL.createObjectURL(blob);
     var a = document.createElement("a");
     a.href = url; a.download = "qits.conf";

@@ -93,11 +93,12 @@ func TestConsumerPacts(t *testing.T) {
 	handlers := models.StateHandlers{}
 	for state, setup := range s.handlers() {
 		setup := setup
-		handlers[state] = func(setUp bool, _ models.ProviderState) (models.ProviderStateResponse, error) {
+		handlers[state] = func(setUp bool, ps models.ProviderState) (models.ProviderStateResponse, error) {
 			if !setUp {
 				return nil, nil
 			}
 			s.t = t
+			s.params = stateParams(ps.Parameters)
 			env.Reset(t)
 			return models.ProviderStateResponse(setup()), nil
 		}
@@ -175,4 +176,13 @@ func TestOwnPacts(t *testing.T) {
 
 func TestEveryCallHasAPact(t *testing.T) {
 	contracts.Guard(t, contracts.GuardOptions{Pacts: ownPacts(t)})
+}
+
+// stateParams are the parameters a pact gives a provider state. The verifier hands
+// a pact-js consumer's {name, params} state over with them nested under "params".
+func stateParams(p map[string]any) map[string]any {
+	if nested, ok := p["params"].(map[string]any); ok {
+		return nested
+	}
+	return p
 }

@@ -22,6 +22,10 @@ const (
 type providerStates struct {
 	t   *testing.T
 	env *testkit.Env
+	// params are the parameters a consumer's pact gives the state being set up:
+	// a consumer replays this service's golden masters with their frozen ids, so
+	// a state honours the id the pact names when there is one.
+	params map[string]any
 }
 
 func (s *providerStates) handlers() map[string]func() map[string]any {
@@ -74,8 +78,12 @@ func (s *providerStates) caller() tokens.Caller {
 }
 
 func (s *providerStates) aTargetRegisteredInQitsSystem() map[string]any {
-	s.env.System.Add(knownTarget, "lab")
-	return map[string]any{"targetId": knownTarget}
+	id := knownTarget
+	if v, ok := s.params["targetId"].(string); ok && v != "" {
+		id = v
+	}
+	s.env.System.Add(id, "lab")
+	return map[string]any{"targetId": id}
 }
 
 func (s *providerStates) mintDevice() string {

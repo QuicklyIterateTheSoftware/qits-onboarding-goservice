@@ -40,10 +40,7 @@ exit "${STUB_REDEEM_EXIT:-0}"
 [ "$1" = "--help" ] && exit 0
 echo "cli $*" >> "$STUB_LOG"
 [ -n "${QITS_ONBOARDING_TOKEN:-}" ] && echo "cli token-in-env" >> "$STUB_LOG"
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--out" ]; then echo "[Interface]" > "$2"; fi
-  shift
-done
+echo "cli base=${QITS_ONBOARDING_PUBLIC_BASE:-}" >> "$STUB_LOG"
 exit "${STUB_REDEEM_EXIT:-0}"
 `
 	installSrc = `#!/bin/sh
@@ -239,8 +236,7 @@ func TestTheScriptInstallsTheCLIAndRedeemsAWorkstation(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%v\n%s", err, out)
 				}
-				conf := filepath.Join(r.home, ".config", "qits", "wg-qits.conf")
-				want := "cli onboarding redeem --name test-host --out " + conf + "\ncli token-in-env\n"
+				want := "cli onboarding --name test-host\ncli token-in-env\ncli base=" + s.url + "/onboarding\n"
 				if log := r.stubLog(t); log != want {
 					t.Errorf("the stubs ran:\n%s\nwant:\n%s", log, want)
 				}
@@ -248,10 +244,13 @@ func TestTheScriptInstallsTheCLIAndRedeemsAWorkstation(t *testing.T) {
 				if fi, err := os.Stat(bin); err != nil || fi.Mode().Perm()&0o100 == 0 {
 					t.Errorf("qits is not installed: %v %v", fi, err)
 				}
-				for _, w := range []string{"is not on PATH", "sudo wg-quick up " + conf, "qits login"} {
+				for _, w := range []string{"is not on PATH", "Sign in: qits login", "qits network-access status"} {
 					if !strings.Contains(out, w) {
 						t.Errorf("the output lacks %q:\n%s", w, out)
 					}
+				}
+				if strings.Contains(out, "wg-quick") {
+					t.Errorf("the output still tells of wg-quick:\n%s", out)
 				}
 				if (c.kind == "p") != strings.Contains(out, "Register your account") {
 					t.Errorf("the register step for %s:\n%s", c.kind, out)
@@ -260,6 +259,42 @@ func TestTheScriptInstallsTheCLIAndRedeemsAWorkstation(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTheScriptPassesAHandLoadedCompanionImageOn(t *testing.T) {
+	s := newStandIn(t, false)
+	r := prepare(t, s, "1000", "Linux")
+	image := "registry.qits.example.test/qits/qits-network-access:2026.1220.1"
+	out, err := r.exec(t, shells(t)[0], "QITS_ONBOARDING_TOKEN="+tokenW, "QITS_COMPANION_IMAGE="+image)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if log := r.stubLog(t); !strings.HasPrefix(log, "cli onboarding --name test-host --companion-image "+image+"\n") {
+		t.Errorf("the CLI ran:\n%s", log)
+	}
+}
+
+func TestTheScriptSaysDockerIsRequired(t *testing.T) {
+	s := newStandIn(t, false)
+	r := prepare(t, s, "1000", "Linux")
+	// The CLI's own exit code for Docker missing or not running.
+	out, err := r.exec(t, shells(t)[0], "QITS_ONBOARDING_TOKEN="+tokenW, "STUB_REDEEM_EXIT=3")
+	if err == nil || !strings.Contains(out, "Docker is missing or not running") || !strings.Contains(out, "the token was not used") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if _, look := exec.LookPath("docker"); look != nil && !strings.Contains(out, "Docker is required") {
+		t.Errorf("no docker on PATH, yet no hint:\n%s", out)
+	}
+	noSecretIn(t, out)
+}
+
+func TestTheScriptSaysSoWhenTheJoinFails(t *testing.T) {
+	r := prepare(t, newStandIn(t, false), "1000", "Linux")
+	out, err := r.exec(t, shells(t)[0], "QITS_ONBOARDING_TOKEN="+tokenW, "STUB_REDEEM_EXIT=1")
+	if err == nil || !strings.Contains(out, "joining failed") || !strings.Contains(out, "ask for a fresh one") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	noSecretIn(t, out)
 }
 
 func TestTheScriptRefusesACLIWhoseSHA256DiffersFromLatestJSON(t *testing.T) {

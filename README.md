@@ -155,8 +155,22 @@ an argument or prints it. It dispatches on the kind letter:
   and with `QITS_SYSTEM_RUNNER_REGISTRATION_TOKEN` set run its install.
 - `w`, `d`, `p` (Linux): download the `qits` CLI from the public artifacts,
   check its sha256 against `latest.json`, install it to `~/.local/bin`, and run
-  `qits onboarding redeem --name <name> --out ~/.config/qits/wg-qits.conf` with
-  the token in `QITS_ONBOARDING_TOKEN`. Elsewhere it points at the page.
+  `qits onboarding --name <name>` with the token in `QITS_ONBOARDING_TOKEN` and
+  the script's own base in `QITS_ONBOARDING_PUBLIC_BASE` (qits-4233). That one
+  command redeems the token with `client: qits-cli` and brings the
+  network-access companion up in Docker on the peer, exactly as `qits
+  network-access up` does: the key is made in the companion's volume and never
+  leaves the machine, no wg-quick file is written, and `qits network-access
+  status` keeps the tunnel current from then on. **Docker is required**: the
+  script hints when `docker` is not on PATH, and the CLI checks Docker before it
+  spends the token (its exit 3, which the script reports as "the token was not
+  used"). The CLI downloads the companion's image from the public host
+  (`/artifacts/public/companion/latest.json` and `/latest`), checks its sha256
+  and size and loads it into Docker, unless Docker has it already.
+  `QITS_COMPANION_IMAGE=<image>:<version>` is passed on as `--companion-image`,
+  an override for an image already in Docker. The next step it prints is
+  the sign-in, `qits login` (the CLI prints the whole line, with `--idp-url`),
+  after a PERSON's registration. Elsewhere it points at the page.
 
 **The node helper** is fetched from qits-network-access
 (`GET /network-access/api/nodes/qits-node-tunnel`) at boot, then hourly, and kept

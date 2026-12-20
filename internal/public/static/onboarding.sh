@@ -11,16 +11,20 @@
 #   t  a TARGET (a node): as root with systemd, download qits-node-tunnel, redeem with it, wait for
 #      qits-system over the new tunnel, then run qits-system's own install script for the runner.
 #   w, d, p  a WORKSTATION, DEVICE or PERSON on Linux (WSL too): download the qits CLI, check it
-#      against its sha256, and run `qits onboarding redeem`, which makes the key here and writes the
-#      config. Anything else uses the page, {{BASE}}/, or the qits app.
+#      against its sha256, and run `qits onboarding`, which redeems the token and brings the
+#      network-access companion up in Docker, exactly as `qits network-access up` does: the key is
+#      made here and never leaves this machine, and the CLI keeps the tunnel current from then on.
+#      Docker is required; the CLI checks it before the token is spent. Anything else uses the page,
+#      {{BASE}}/, or the qits app.
 #
 # THE TOKEN: from QITS_ONBOARDING_TOKEN, else asked for on the terminal (/dev/tty, not echoed). It
 # is passed on in the environment only: never in a command line (ps), never printed.
 #
 # Overrides: QITS_ONBOARDING_NAME (the device's name, default this host's short name),
-# QITS_INSTALL_DIR (default ~/.local/bin), XDG_CONFIG_HOME (the config goes to
-# $XDG_CONFIG_HOME/qits/wg-qits.conf, default ~/.config), QITS_NODE_TUNNEL_BIN (default
-# /usr/local/bin/qits-node-tunnel).
+# QITS_INSTALL_DIR (default ~/.local/bin), QITS_COMPANION_IMAGE (an override: a companion image
+# already in Docker, as <image>:<version>, passed on as `--companion-image`; without it qits
+# downloads the public one and loads it), QITS_NODE_TUNNEL_BIN
+# (default /usr/local/bin/qits-node-tunnel).
 #
 # Everything is inside main(), called on the last line, so a download cut short runs nothing.
 set -eu
@@ -182,23 +186,35 @@ workstation() {
       ;;
   esac
 
-  conf="${XDG_CONFIG_HOME:-$HOME/.config}/qits/wg-qits.conf"
-  mkdir -p "$(dirname "$conf")"
   name="${QITS_ONBOARDING_NAME:-$(host_name workstation)}"
-  echo "Redeeming the token for $name..."
-  # The token goes in the environment (QITS_ONBOARDING_TOKEN), never on the command line.
-  if ! "$dir/qits" onboarding redeem --name "$name" --out "$conf"; then
-    die "the redeem failed (see above). If $REFUSED."
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker is required: the network-access companion runs in it. Install and start Docker; qits checks it before the token is spent."
   fi
+  echo "Joining the private network as $name..."
+  # The token goes in the environment (QITS_ONBOARDING_TOKEN), never on the command line; the CLI
+  # finds the redeem at this script's own base.
+  QITS_ONBOARDING_PUBLIC_BASE="$BASE"
+  export QITS_ONBOARDING_PUBLIC_BASE
+  status=0
+  if [ -n "${QITS_COMPANION_IMAGE:-}" ]; then
+    "$dir/qits" onboarding --name "$name" --companion-image "$QITS_COMPANION_IMAGE" || status=$?
+  else
+    "$dir/qits" onboarding --name "$name" || status=$?
+  fi
+  case "$status" in
+    0) ;;
+    3) die "Docker is missing or not running (see above). Install or start Docker, then run this line again: the token was not used." ;;
+    *) die "joining failed (see above). If $REFUSED." ;;
+  esac
 
   echo
-  echo "The tunnel's config is in $conf."
+  echo "This machine is on the private network; \`qits network-access status\` keeps the tunnel current."
   echo "Next:"
-  echo "  1. Bring the tunnel up: sudo wg-quick up $conf"
-  echo "     (or import the file into the WireGuard app)."
-  echo "  2. Sign in: qits login"
   if [ "$kind" = p ]; then
-    echo "  3. Register your account: open the registration link printed above in a browser, once the tunnel is up."
+    echo "  1. Register your account: open the registration link printed above in a browser."
+    echo "  2. Sign in: qits login (the whole line, with --idp-url, is printed above)"
+  else
+    echo "  1. Sign in: qits login (the whole line, with --idp-url, is printed above)"
   fi
 }
 

@@ -60,7 +60,7 @@ type RedeemRequest struct {
 	PublicKey string `json:"publicKey"`
 	Name      string `json:"name"`
 	// Client names the program redeeming, optional. "qits-app" (the qits
-	// Android app) or "qits-cli" on a DEVICE token makes the peer managed
+	// Android app) or "qits-cli" on a DEVICE token, or "qits-cli" on a WORKSTATION one, makes the peer managed
 	// CLIENT; anything else, an unknown value too, leaves it MANUAL.
 	Client string `json:"client,omitempty"`
 }
@@ -79,7 +79,11 @@ const (
 
 // managementOf is the management of the peer a redeem of kind enrolls.
 func managementOf(kind, client string) string {
-	if kind == Device && (client == ClientApp || client == ClientCLI) {
+	switch {
+	case kind == Device && (client == ClientApp || client == ClientCLI):
+		return ManagementClient
+	case kind == Workstation && client == ClientCLI:
+		// `qits onboarding`: its companion keeps the config current, as `network-access up`'s does.
 		return ManagementClient
 	}
 	return ManagementManual

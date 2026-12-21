@@ -220,6 +220,8 @@ func TestTheClientDecidesTheManagementOfADevicePeer(t *testing.T) {
 		{"an unknown client is MANUAL", tokens.Device, ptr("curl"), "MANUAL"},
 		{"qits-app on a PERSON token is ignored", tokens.Person, ptr("qits-app"), "MANUAL"},
 		{"qits-app on a WORKSTATION token is ignored", tokens.Workstation, ptr("qits-app"), "MANUAL"},
+		{"qits-cli on a WORKSTATION token is CLIENT", tokens.Workstation, ptr("qits-cli"), "CLIENT"},
+		{"no client on a WORKSTATION token is MANUAL", tokens.Workstation, nil, "MANUAL"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := testkit.Start(t)

@@ -409,7 +409,7 @@ func TestTheScriptAsksForTheTokenOnATerminal(t *testing.T) {
 				<-done
 				t.Fatalf("no prompt:\n%s", out.String())
 			}
-			time.Sleep(200 * time.Millisecond) // the stty -echo after the prompt
+			time.Sleep(200 * time.Millisecond) // let the read start after the prompt
 			_, _ = stdin.Write([]byte(tokenW + "\n"))
 			waitErr := make(chan error, 1)
 			go func() { waitErr <- cmd.Wait() }()
@@ -426,7 +426,11 @@ func TestTheScriptAsksForTheTokenOnATerminal(t *testing.T) {
 			if log := r.stubLog(t); !strings.Contains(log, "cli token-in-env") {
 				t.Errorf("the typed token did not reach the CLI: %s\n%s", log, out.String())
 			}
-			noSecretIn(t, out.String())
+			// The token is shown as typed, once, by the terminal's echo; the script never prints it.
+			if n := strings.Count(out.String(), tokenW); n != 1 {
+				t.Errorf("the typed token shows %d times, want once (its echo):\n%s", n, out.String())
+			}
+			noSecretIn(t, strings.Replace(out.String(), tokenW, "<typed>", 1))
 		})
 	}
 }

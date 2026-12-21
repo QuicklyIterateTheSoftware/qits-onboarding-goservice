@@ -51,14 +51,10 @@ read_token() {
   if ! ( true <"$tty" >"$tty" ) 2>/dev/null; then
     die "no QITS_ONBOARDING_TOKEN and no terminal to ask for it on; run the line in a terminal, or open $BASE/"
   fi
-  printf 'Onboarding token (not shown as you type): ' >"$tty"
-  stty -echo <"$tty" 2>/dev/null || true
-  trap 'stty echo <"$tty" 2>/dev/null || true' EXIT INT TERM
+  # Shown as typed: the token works once, and seeing a paste beats guessing at it.
+  printf 'Onboarding token: ' >"$tty"
   token=''
   IFS= read -r token <"$tty" || true
-  stty echo <"$tty" 2>/dev/null || true
-  trap - EXIT INT TERM
-  printf '\n' >"$tty"
   QITS_ONBOARDING_TOKEN="$token"
   unset token
   export QITS_ONBOARDING_TOKEN

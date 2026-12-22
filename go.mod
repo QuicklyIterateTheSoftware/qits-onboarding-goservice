@@ -9,7 +9,7 @@ require (
 	qits.wohlben.eu/qits-certificates-golden-masters v0.20261218.144305
 	qits.wohlben.eu/qits-idp-golden-masters v0.20261219.212634
 	qits.wohlben.eu/qits-integrations-golib v0.20261222.153858
-	qits.wohlben.eu/qits-system-golden-masters v0.20261222.122528
+	qits.wohlben.eu/qits-system-golden-masters v0.20261222.182103
 )
 
 require (

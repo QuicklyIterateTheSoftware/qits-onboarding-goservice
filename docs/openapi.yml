@@ -345,8 +345,23 @@ paths:
         A redeemed token's peer is revoked in qits-network-access, not here. Audited
         as REVOKE.
       operationId: revokeToken
+      x-qits-action:
+        version: 1
+        command: onboarding tokens revoke
+        summary: Revoke an onboarding token that is still active, so it can never be redeemed.
+        notes:
+        - "A token already redeemed is not revoked here: revoke its device on the network-access page (or with `qits network-access`). Needs qits:admin."
+        - "Refusals: 404 no such token, 409 the token is not active (redeemed, expired or revoked)."
+        examples:
+        - qits onboarding tokens revoke <id>
+        - qits onboarding tokens revoke <id> -o json
+        args:
+          id: { position: 1 }
+        output:
+          columns: [id, label, state]
       parameters:
       - name: id
+        description: The token's id, as list shows it.
         in: path
         required: true
         schema:
@@ -385,15 +400,30 @@ paths:
     get:
       summary: Read the audit, newest first
       operationId: listAudit
+      x-qits-action:
+        version: 1
+        command: onboarding audit
+        summary: "Show the onboarding audit, newest first: every mint, revoke, redeem and hand-over, who did it and how it ended."
+        examples:
+        - qits onboarding audit
+        - qits onboarding audit --token-id <id>
+        - qits onboarding audit --limit 20 -o json
+        args:
+          tokenId: {}
+          limit: {}
+        output:
+          rows: entries
+          columns: [at, operation, outcome, kind, tokenId, actor, reason, detail]
       parameters:
       - name: tokenId
         in: query
+        description: Only this token's entries.
         schema:
           type: string
           format: uuid
       - name: limit
         in: query
-        description: "1 to 1000, default 100"
+        description: "At most this many, 1 to 1000. Default: the service's, 100."
         schema:
           type: integer
           format: int32
@@ -553,3 +583,6 @@ x-qits-subtrees:
     get:
       operationId: probes
       x-qits-open: Health probes and this document. On the private host only.
+x-qits-action-groups:
+  onboarding tokens:
+    summary: "The one-time onboarding tokens: mint one, list them, revoke one that is still active."

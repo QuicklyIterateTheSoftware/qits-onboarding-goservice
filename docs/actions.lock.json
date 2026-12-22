@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "commands": {
+    "onboarding audit": {
+      "args": [
+        {
+          "names": [
+            "--limit"
+          ],
+          "type": "integer"
+        },
+        {
+          "names": [
+            "--token-id"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "onboarding tokens revoke": {
+      "args": [
+        {
+          "names": [
+            "\u003c1\u003e"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    }
+  }
+}

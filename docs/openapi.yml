@@ -299,21 +299,42 @@ paths:
     get:
       summary: List onboarding tokens, newest first
       operationId: listTokens
+      x-qits-action:
+        version: 1
+        command: onboarding tokens list
+        summary: "Lists the onboarding tokens, newest first: label, kind, state, who minted it and when, when it expires, and the device it was redeemed for. Never the token itself."
+        notes:
+        - Needs qits:admin, qits:system or qits:agent.
+        examples:
+        - qits onboarding tokens list
+        - qits onboarding tokens list --state active --kind device
+        - qits onboarding tokens list -o json
+        args:
+          state: {}
+          kind: {}
+          limit: {}
+        output:
+          rows: tokens
+          columns: [id, label, kind, state, mintedBy, mintedAt, expiresAt, redeemedAt, peerName, peerId]
       parameters:
       - name: state
         in: query
+        description: Only the tokens in this state, in upper or lower case.
         schema:
           $ref: "#/components/schemas/State"
       - name: kind
         in: query
+        description: Only the tokens of this kind, in upper or lower case.
         schema:
           $ref: "#/components/schemas/Kind"
       - name: limit
         in: query
-        description: "1 to 1000, default 100"
+        description: "At most this many, 1 to 1000. Default: the service's, 100."
         schema:
           type: integer
           format: int32
+          minimum: 1
+          maximum: 1000
       responses:
         "200":
           description: The tokens

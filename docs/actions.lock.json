@@ -17,6 +17,28 @@
         }
       ]
     },
+    "onboarding tokens list": {
+      "args": [
+        {
+          "names": [
+            "--kind"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
+            "--limit"
+          ],
+          "type": "integer"
+        },
+        {
+          "names": [
+            "--state"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "onboarding tokens revoke": {
       "args": [
         {

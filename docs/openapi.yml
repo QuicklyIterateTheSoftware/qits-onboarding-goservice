@@ -430,6 +430,7 @@ paths:
         that redeems a token from QITS_ONBOARDING_TOKEN or the terminal and dispatches on its
         kind letter. qits-public only.
       operationId: getOnboardingScript
+      x-qits-open: "On the internet, before the caller has a sign-in. It holds no secret."
       responses:
         "200":
           description: The script
@@ -449,6 +450,7 @@ paths:
         or a paste field, and shows the WireGuard config (with the private key filled in
         locally) and a QR code. qits-public only.
       operationId: getRedeemPage
+      x-qits-open: "On the internet, before the caller has a sign-in. It holds no secret."
       responses:
         "200":
           description: The page
@@ -469,6 +471,7 @@ paths:
         token ACTIVE. Every answer is audited as REDEEM and carries Access-Control-Allow-Origin
         *. qits-public only.
       operationId: redeemToken
+      x-qits-open: "On the internet, before the caller has a sign-in. The onboarding token in the body is the credential, and it works once."
       requestBody:
         required: true
         content:
@@ -519,6 +522,7 @@ paths:
         null. 204 with Access-Control-Allow-Origin *, -Methods POST, -Headers Content-Type and
         -Max-Age 600; no credentials.
       operationId: redeemTokenPreflight
+      x-qits-open: "On the internet. A browser sends no credentials with a preflight."
       responses:
         "204":
           description: The preflight's answer
@@ -531,6 +535,7 @@ paths:
         qits-node-tunnel, as qits-network-access last served it to this service (fetched at boot
         and hourly; no public request causes a fetch). qits-public only.
       operationId: getNodeTunnel
+      x-qits-open: "On the internet. A new node loads this program before it has a sign-in. It holds no secret."
       responses:
         "200":
           description: The binary
@@ -543,3 +548,8 @@ paths:
           description: "Not fetched yet; Retry-After: 30"
       tags:
       - Onboarding Public
+x-qits-subtrees:
+  /onboarding/q/:
+    get:
+      operationId: probes
+      x-qits-open: Health probes and this document. On the private host only.

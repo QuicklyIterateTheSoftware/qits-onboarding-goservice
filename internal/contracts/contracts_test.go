@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/pact-foundation/pact-go/v2/models"
@@ -33,7 +34,10 @@ const consumerName = "qits-onboarding-goservice"
 // systemCallSite is the call to qits-system's targets API.
 const systemCallSite = "internal/clients.System.Target"
 
-func TestMain(m *testing.M) { testkit.Main(m) }
+func TestMain(m *testing.M) {
+	contracts.RoleFindingsFail = true
+	testkit.Main(m)
+}
 
 func start(t *testing.T) (*testkit.Env, *providerStates, func(*http.Request)) {
 	env := testkit.Start(t)
@@ -42,12 +46,20 @@ func start(t *testing.T) (*testkit.Env, *providerStates, func(*http.Request)) {
 	return env, &providerStates{t: t, env: env}, prepare
 }
 
+// specPaths registers a route under the path the spec gives it: only Go
+// writes {$} for a path that ends there.
+type specPaths struct{ contracts.Mux }
+
+func (m specPaths) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	m.Mux.HandleFunc(strings.TrimSuffix(pattern, "{$}"), handler)
+}
+
 // TestOpenAPI holds docs/openapi.yml to the routes.
 func TestOpenAPI(t *testing.T) {
 	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
 		Register: func(mux contracts.Mux) {
 			api.Register(mux, api.Deps{})
-			if err := public.Register(mux, public.Deps{Links: public.LinksOf(config.Defaults(testkit.Domain))}); err != nil {
+			if err := public.Register(specPaths{mux}, public.Deps{Links: public.LinksOf(config.Defaults(testkit.Domain))}); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -57,19 +69,33 @@ func TestOpenAPI(t *testing.T) {
 // TestGoldenMasters replays golden-masters/index.json against the service.
 func TestGoldenMasters(t *testing.T) {
 	env, s, prepare := start(t)
-	handlers := s.handlers()
 	contracts.CheckGoldenMasters(t, contracts.GoldenOptions{
 		// Both sides: the private API and the public redeem.
 		BaseURL: env.ContractURL,
 		Prepare: prepare,
-		Setup: func(t *testing.T, state string) map[string]any {
-			setup, ok := handlers[state]
-			if !ok {
-				t.Fatalf("no provider state %q", state)
-			}
-			s.t = t
-			env.Reset(t)
-			return setup()
+		Setup:   s.setUp,
+	})
+}
+
+// setUp empties the service and brings it into one state of the golden masters.
+func (s *providerStates) setUp(t *testing.T, state string) map[string]any {
+	setup, ok := s.handlers()[state]
+	if !ok {
+		t.Fatalf("no provider state %q", state)
+	}
+	s.t = t
+	s.env.Reset(t)
+	return setup()
+}
+
+// TestRoles holds the roles docs/openapi.yml names to the running service, the
+// public side included.
+func TestRoles(t *testing.T) {
+	env, s, _ := start(t)
+	contracts.CheckRoles(t, contracts.RolesOptions{
+		Golden: contracts.GoldenOptions{BaseURL: env.ContractURL, Setup: s.setUp},
+		Authorization: func(t *testing.T, roles ...string) string {
+			return "Bearer " + env.Idp.Mint(t, "caller", roles...)
 		},
 	})
 }

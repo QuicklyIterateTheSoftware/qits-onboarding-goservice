@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +54,8 @@ type standIn struct {
 	url       string
 	cliSHA    string
 	installed []string
+	// ready answers the health check instead of the 200, when set.
+	ready http.HandlerFunc
 }
 
 func newStandIn(t *testing.T, wrongSHA bool) *standIn {
@@ -73,7 +76,11 @@ func newStandIn(t *testing.T, wrongSHA bool) *standIn {
 		}
 		fmt.Fprintf(w, `{"name":"qits","artifact":"qits-platform-access-cli","version":"2026.1219.1","sha256":"%s","sizeBytes":%d,"url":"x"}`, sha, len(fakeCLISrc))
 	})
-	mux.HandleFunc("GET /system/q/health/ready", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /system/q/health/ready", func(w http.ResponseWriter, r *http.Request) {
+		if s.ready != nil {
+			s.ready(w, r)
+			return
+		}
 		_, _ = w.Write([]byte(`{"status":"UP"}`))
 	})
 	mux.HandleFunc("GET /system/api/targets/install.sh", func(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +204,60 @@ func TestTheScriptJoinsANodeAndInstallsItsRunner(t *testing.T) {
 				t.Errorf("the helper is not installed 0755: %v %v", fi, err)
 			}
 			noSecretIn(t, out+log)
+		})
+	}
+}
+
+// qits-4391: the first request can start before the tunnel carries traffic and never be answered.
+func TestAHealthRequestThatIsNeverAnsweredDoesNotStopTheInstall(t *testing.T) {
+	for _, shell := range shells(t) {
+		t.Run(shell, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, false)
+			var asked atomic.Int32
+			s.ready = func(_ http.ResponseWriter, r *http.Request) {
+				if asked.Add(1) == 1 {
+					<-r.Context().Done() // accepted, and silent until curl gives up
+				}
+			}
+			r := prepare(t, s, "0", "Linux")
+			start := time.Now()
+			out, err := r.exec(t, shell, "QITS_ONBOARDING_TOKEN="+tokenT, "QITS_SYSTEM_RUNNER_ID=runner-1",
+				"QITS_SYSTEM_RUNNER_REGISTRATION_TOKEN="+registration)
+			if err != nil || !strings.Contains(r.stubLog(t), "install runner=runner-1") {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if took := time.Since(start); asked.Load() != 2 || took > 30*time.Second {
+				t.Errorf("asked %d times in %s", asked.Load(), took)
+			}
+		})
+	}
+}
+
+// The 60 s are real time: a fake clock that moves 25 s at each look ends the wait on its third.
+func TestTheWaitForQitsSystemEndsAfterSixtySecondsOfRealTime(t *testing.T) {
+	for _, shell := range shells(t) {
+		t.Run(shell, func(t *testing.T) {
+			s := newStandIn(t, false)
+			var asked atomic.Int32
+			s.ready = func(w http.ResponseWriter, _ *http.Request) {
+				asked.Add(1)
+				http.Error(w, "down", http.StatusServiceUnavailable)
+			}
+			r := prepare(t, s, "0", "Linux")
+			clock := filepath.Join(r.dir, "clock")
+			for name, src := range map[string]string{
+				"date":  "#!/bin/sh\nn=$(cat " + clock + " 2>/dev/null || echo 1000)\necho $((n + 25)) > " + clock + "\necho \"$n\"\n",
+				"sleep": "#!/bin/sh\nexit 0\n",
+			} {
+				if err := os.WriteFile(filepath.Join(r.bin, name), []byte(src), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := r.exec(t, shell, "QITS_ONBOARDING_TOKEN="+tokenT)
+			if err == nil || !strings.Contains(out, "does not answer after 60 s") || asked.Load() != 3 {
+				t.Errorf("%v, asked %d times\n%s", err, asked.Load(), out)
+			}
 		})
 	}
 }

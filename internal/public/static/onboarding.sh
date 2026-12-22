@@ -34,6 +34,10 @@ CLI_URL='{{CLI_URL}}'
 SYSTEM_URL='{{SYSTEM_URL}}'
 TARGETS_PAGE='{{TARGETS_PAGE}}'
 
+# For every download, unquoted on purpose: give up when no connection is made in 15 s, or when
+# nothing arrives for 30 s. No total limit, so a slow link still finishes.
+DOWNLOAD_LIMITS='--connect-timeout 15 --speed-limit 1 --speed-time 30'
+
 REFUSED="this onboarding token was refused (used, expired or revoked); ask for a fresh one"
 
 die() {
@@ -100,7 +104,7 @@ node() {
 
   bin="${QITS_NODE_TUNNEL_BIN:-/usr/local/bin/qits-node-tunnel}"
   echo "Downloading qits-node-tunnel..."
-  if ! curl -fsSL "$BASE/qits-node-tunnel" -o "$bin.new"; then
+  if ! curl -fsSL $DOWNLOAD_LIMITS "$BASE/qits-node-tunnel" -o "$bin.new"; then
     rm -f "$bin.new"
     die "could not download qits-node-tunnel from $BASE/qits-node-tunnel; try again in a minute."
   fi
@@ -114,13 +118,14 @@ node() {
   fi
 
   echo "Waiting for qits-system over the tunnel..."
-  waited=0
-  until curl -fsS -o /dev/null "$SYSTEM_URL/q/health/ready" 2>/dev/null; do
-    if [ "$waited" -ge 60 ]; then
+  # The first request can start before the tunnel carries traffic and then never be answered, so each
+  # one has its own limit, and the 60 s are real time, not only the sleeps (qits-4391).
+  started="$(date +%s)"
+  until curl -fsS --connect-timeout 5 --max-time 10 -o /dev/null "$SYSTEM_URL/q/health/ready" 2>/dev/null; do
+    if [ "$(($(date +%s) - started))" -ge 60 ]; then
       die "the tunnel is up but $SYSTEM_URL does not answer after 60 s; check \`systemctl status qits-node-tunnel\`."
     fi
     sleep 2
-    waited=$((waited + 2))
   done
 
   if [ -z "${QITS_SYSTEM_RUNNER_REGISTRATION_TOKEN:-}" ]; then
@@ -132,7 +137,7 @@ node() {
   # registration token goes to curl on stdin, never on its command line.
   script="$(mktemp)"
   if ! printf 'Authorization: Bearer %s\n' "$QITS_SYSTEM_RUNNER_REGISTRATION_TOKEN" \
-      | curl -fsSL -H @- "$SYSTEM_URL/api/targets/install.sh" -o "$script"; then
+      | curl -fsSL $DOWNLOAD_LIMITS -H @- "$SYSTEM_URL/api/targets/install.sh" -o "$script"; then
     rm -f "$script"
     die "could not download the runner's install script from $SYSTEM_URL; paste a fresh line from $TARGETS_PAGE."
   fi
@@ -158,9 +163,9 @@ workstation() {
   trap 'rm -f "$tmp"' EXIT
 
   echo "Downloading the qits CLI..."
-  want="$(curl -fsSL "$CLI_URL.json" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9A-Fa-f]\{64\}\)".*/\1/p' | head -n 1)" || true
+  want="$(curl -fsSL $DOWNLOAD_LIMITS "$CLI_URL.json" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9A-Fa-f]\{64\}\)".*/\1/p' | head -n 1)" || true
   [ -n "$want" ] || die "could not read the qits CLI's sha256 from $CLI_URL.json; nothing was installed."
-  curl -fsSL "$CLI_URL" -o "$tmp" || die "could not download the qits CLI from $CLI_URL; nothing was installed."
+  curl -fsSL $DOWNLOAD_LIMITS "$CLI_URL" -o "$tmp" || die "could not download the qits CLI from $CLI_URL; nothing was installed."
   got="$(sha256_of "$tmp" | tr 'A-F' 'a-f')"
   want="$(printf '%s' "$want" | tr 'A-F' 'a-f')"
   if [ "$got" != "$want" ]; then

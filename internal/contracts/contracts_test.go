@@ -101,7 +101,8 @@ func TestRoles(t *testing.T) {
 }
 
 // TestConsumerPacts verifies the pacts the deployed consumers published for
-// contracts.provider. A new service has none yet, which is no failure.
+// contracts.provider, and fails when there is none. On a platform that never
+// had one, the release leaves this test out (qits-4846).
 func TestConsumerPacts(t *testing.T) {
 	const name = consumerName
 	dir := os.Getenv(contracts.DeployedPactsDirEnv)
@@ -113,7 +114,7 @@ func TestConsumerPacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(files) == 0 {
-		t.Skipf("no deployed consumer has a pact for %s yet", name)
+		t.Fatalf("no deployed consumer has a pact for %s, so nothing is verified", name)
 	}
 	env, s, prepare := start(t)
 	handlers := models.StateHandlers{}

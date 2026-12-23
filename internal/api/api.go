@@ -274,7 +274,11 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	log.ErrorContext(r.Context(), "an onboarding request failed", "path", r.URL.Path, "error", err)
+	level := slog.LevelError
+	if httpx.CallerGone(r, err) {
+		level = slog.LevelDebug // the caller left; nothing is wrong here (qits-4800)
+	}
+	log.Log(r.Context(), level, "an onboarding request failed", "path", r.URL.Path, "error", err)
 	writeError(w, http.StatusInternalServerError, "internal", "the request failed; the service log says why")
 }
 

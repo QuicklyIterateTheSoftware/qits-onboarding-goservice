@@ -11,22 +11,18 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-integrations-golib/auth"
@@ -48,32 +44,15 @@ import (
 // PublicBase is the public base the harness mints with.
 const PublicBase = "https://public.qits.example.test/onboarding"
 
-var dbSeq atomic.Int64
-
 // Main runs a test package with its embedded Postgres.
 func Main(m *testing.M) { os.Exit(pgtest.Run(m)) }
 
-// OpenDB is a fresh, migrated database.
+// OpenDB is a fresh, migrated database. The pool closes and the database is
+// dropped when t ends.
 func OpenDB(t *testing.T) *db.Pool {
 	t.Helper()
 	ctx := context.Background()
-	admin := pgtest.DSN(t)
-	name := fmt.Sprintf("onboarding_test_%d_%d", os.Getpid(), dbSeq.Add(1))
-	conn, err := pgx.Connect(ctx, admin)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	if _, err := conn.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		_ = conn.Close(ctx)
-		t.Fatalf("create %s: %v", name, err)
-	}
-	_ = conn.Close(ctx)
-	u, err := url.Parse(admin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/" + name
-	cfg, err := pgxpool.ParseConfig(u.String())
+	cfg, err := pgxpool.ParseConfig(pgtest.Database(t, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +62,7 @@ func OpenDB(t *testing.T) *db.Pool {
 	}
 	t.Cleanup(pool.Close)
 	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
-		t.Fatalf("migrate %s: %v", name, err)
+		t.Fatalf("migrate: %v", err)
 	}
 	return pool
 }

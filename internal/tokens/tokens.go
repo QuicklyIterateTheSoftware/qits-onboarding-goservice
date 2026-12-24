@@ -23,60 +23,40 @@ import (
 
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/config"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
 )
 
-// Kinds.
-const (
-	Person      = "PERSON"
-	Device      = "DEVICE"
-	Workstation = "WORKSTATION"
-	Target      = "TARGET"
-)
-
-// States.
-const (
-	Active   = "ACTIVE"
-	Redeemed = "REDEEMED"
-	Expired  = "EXPIRED"
-	Revoked  = "REVOKED"
-)
-
 // Prefix starts every token.
 const Prefix = "qits_onb_"
 
 // letters are the kind letters the one-line script dispatches on.
-var letters = map[string]string{Person: "p", Device: "d", Workstation: "w", Target: "t"}
+var letters = map[apigen.Kind]string{apigen.KindPerson: "p", apigen.KindDevice: "d", apigen.KindWorkstation: "w", apigen.KindTarget: "t"}
 
 // Letter is kind's letter, "" for no kind.
-func Letter(kind string) string { return letters[kind] }
+func Letter(kind apigen.Kind) string { return letters[kind] }
 
-// IsKind reports whether s is a kind.
-func IsKind(s string) bool { _, ok := letters[s]; return ok }
-
-// IsState reports whether s is a state.
-func IsState(s string) bool {
-	switch s {
-	case Active, Redeemed, Expired, Revoked:
-		return true
-	}
-	return false
+// KindOf is t's kind. The column's CHECK allows those of the document only; the
+// zero Kind, for any other, is in no answer.
+func KindOf(t store.ObToken) apigen.Kind {
+	kind, _ := apigen.ParseKind(t.Kind)
+	return kind
 }
 
 // StateOf is t's state at now.
-func StateOf(t store.ObToken, now time.Time) string {
+func StateOf(t store.ObToken, now time.Time) apigen.State {
 	switch {
 	case t.RevokedAt != nil:
-		return Revoked
+		return apigen.StateRevoked
 	case t.RedeemedAt != nil:
-		return Redeemed
+		return apigen.StateRedeemed
 	case !now.Before(t.ExpiresAt):
-		return Expired
+		return apigen.StateExpired
 	}
-	return Active
+	return apigen.StateActive
 }
 
 // Hash is the sha256 of the whole token string, as ob_token.token_hash holds it.
@@ -86,7 +66,7 @@ func Hash(token string) []byte {
 }
 
 // New is a fresh token of kind, its 32 bytes read from random.
-func New(kind string, random io.Reader) (string, error) {
+func New(kind apigen.Kind, random io.Reader) (string, error) {
 	letter := Letter(kind)
 	if letter == "" {
 		return "", fmt.Errorf("no kind %q", kind)
@@ -110,23 +90,24 @@ var ErrUpstream = errors.New("upstream")
 var ErrNotFound = errors.New("no such token")
 
 // NotActive is a revoke of a token that is no longer ACTIVE.
-type NotActive struct{ State string }
+type NotActive struct{ State apigen.State }
 
-func (e *NotActive) Error() string { return "the token is " + e.State }
+func (e *NotActive) Error() string { return "the token is " + e.State.String() }
 
-// MintRequest is the mint's body.
+// MintRequest is what a mint asks for. The zero Kind is one the document lacks.
 type MintRequest struct {
-	Kind        string `json:"kind"`
-	Label       string `json:"label"`
-	TTL         string `json:"ttl,omitempty"`
-	TargetID    string `json:"targetId,omitempty"`
-	OwnerUserID string `json:"ownerUserId,omitempty"`
+	Kind        apigen.Kind
+	Label       string
+	TTL         string
+	TargetID    string
+	OwnerUserID string
 }
 
 // Minted is the mint's answer: the only place the token string appears.
 type Minted struct {
 	Token     store.ObToken
-	State     string
+	Kind      apigen.Kind
+	State     apigen.State
 	Secret    string
 	PageURL   string
 	RedeemURL string
@@ -193,27 +174,24 @@ func CallerOf(c *auth.Claims) Caller {
 // one too. A broken rule is a *BadRequest; qits-system out of reach wraps
 // ErrUpstream.
 func (s *Service) Mint(ctx context.Context, caller Caller, req MintRequest) (*Minted, error) {
-	entry := audit.Entry{Actor: caller.Subject, Roles: caller.Roles, Operation: audit.Mint, Kind: req.Kind}
+	entry := audit.Entry{Actor: caller.Subject, Roles: caller.Roles, Operation: apigen.AuditEntryOperationMint, Kind: req.Kind}
 	m, err := s.mint(ctx, caller, req)
 	switch {
 	case err == nil:
-		entry.Outcome, entry.TokenID, entry.TokenHint = audit.OK, m.Token.ID, audit.HintOfHash(m.Token.TokenHash)
+		entry.Outcome, entry.TokenID, entry.TokenHint = apigen.AuditEntryOutcomeOk, m.Token.ID, audit.HintOfHash(m.Token.TokenHash)
 	case errors.As(err, new(*BadRequest)):
-		entry.Outcome, entry.Reason, entry.Detail = audit.Refused, audit.ReasonBadRequest, err.Error()
+		entry.Outcome, entry.Reason, entry.Detail = apigen.AuditEntryOutcomeRefused, audit.ReasonBadRequest, err.Error()
 	case errors.Is(err, ErrUpstream):
-		entry.Outcome, entry.Reason, entry.Detail = audit.Failed, audit.ReasonUpstream, err.Error()
+		entry.Outcome, entry.Reason, entry.Detail = apigen.AuditEntryOutcomeFailed, audit.ReasonUpstream, err.Error()
 	default:
-		entry.Outcome, entry.Detail = audit.Failed, err.Error()
-	}
-	if !IsKind(entry.Kind) {
-		entry.Kind = ""
+		entry.Outcome, entry.Detail = apigen.AuditEntryOutcomeFailed, err.Error()
 	}
 	s.Audit.Record(ctx, entry)
 	return m, err
 }
 
 func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Minted, error) {
-	if !IsKind(req.Kind) {
+	if req.Kind.IsZero() {
 		return nil, &BadRequest{"kind must be one of PERSON, DEVICE, WORKSTATION, TARGET"}
 	}
 	label := strings.TrimSpace(req.Label)
@@ -231,13 +209,13 @@ func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Mi
 	if ttl < config.MinTTL || ttl > s.Config.MaxTTL {
 		return nil, &BadRequest{fmt.Sprintf("ttl must be between %s and %s", fmtDuration(config.MinTTL), fmtDuration(s.Config.MaxTTL))}
 	}
-	if req.Kind != Target && req.TargetID != "" {
+	if req.Kind != apigen.KindTarget && req.TargetID != "" {
 		return nil, &BadRequest{"targetId is only for a TARGET token"}
 	}
 
 	var owner, target *string
 	switch req.Kind {
-	case Person:
+	case apigen.KindPerson:
 		if req.OwnerUserID != "" {
 			return nil, &BadRequest{"a PERSON token takes no ownerUserId: its sponsor is the caller"}
 		}
@@ -245,7 +223,7 @@ func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Mi
 			return nil, &BadRequest{"a PERSON token needs a person to sponsor it, and a service client is none"}
 		}
 		owner = &caller.Subject
-	case Device, Workstation:
+	case apigen.KindDevice, apigen.KindWorkstation:
 		switch {
 		case req.OwnerUserID != "" && !caller.Admin && !caller.ServiceOnly:
 			return nil, &BadRequest{"only an admin or the platform may mint for another user"}
@@ -253,11 +231,11 @@ func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Mi
 			o := strings.TrimSpace(req.OwnerUserID)
 			owner = &o
 		case caller.ServiceOnly:
-			return nil, &BadRequest{"a service client must name the ownerUserId of a " + req.Kind + " token"}
+			return nil, &BadRequest{"a service client must name the ownerUserId of a " + req.Kind.String() + " token"}
 		default:
 			owner = &caller.Subject
 		}
-	case Target:
+	case apigen.KindTarget:
 		if req.OwnerUserID != "" {
 			return nil, &BadRequest{"a TARGET token takes no ownerUserId"}
 		}
@@ -289,7 +267,7 @@ func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Mi
 	now := s.now()
 	row, err := s.Queries.InsertToken(ctx, store.InsertTokenParams{
 		ID:          ids.New().String(),
-		Kind:        req.Kind,
+		Kind:        req.Kind.String(),
 		TokenHash:   Hash(secret),
 		Label:       label,
 		OwnerUserID: owner,
@@ -304,6 +282,7 @@ func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Mi
 	base := s.Config.PublicBase
 	return &Minted{
 		Token:     row,
+		Kind:      req.Kind,
 		State:     StateOf(row, now),
 		Secret:    secret,
 		PageURL:   base + "/#t=" + secret,
@@ -315,8 +294,8 @@ func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Mi
 // Line is the ready-made command a mint answers: for a TARGET the root line
 // that carries the token in the environment, for the others the plain one
 // that asks for it.
-func Line(base, kind, token string) string {
-	if kind == Target {
+func Line(base string, kind apigen.Kind, token string) string {
+	if kind == apigen.KindTarget {
 		return "curl -fsSL " + base + " | sudo env QITS_ONBOARDING_TOKEN=" + token + " sh"
 	}
 	return "curl -fsSL " + base + " | sh"
@@ -324,8 +303,8 @@ func Line(base, kind, token string) string {
 
 // ListFilter narrows List; empty fields do not filter.
 type ListFilter struct {
-	State string
-	Kind  string
+	State apigen.State
+	Kind  apigen.Kind
 	Limit int
 }
 
@@ -333,7 +312,7 @@ type ListFilter struct {
 func (s *Service) List(ctx context.Context, f ListFilter) ([]store.ObToken, time.Time, error) {
 	now := s.now()
 	rows, err := s.Queries.ListTokens(ctx, store.ListTokensParams{
-		Kind: optional(f.Kind), State: optional(f.State), Now: now, MaxRows: int32(f.Limit),
+		Kind: optional(f.Kind.String()), State: optional(f.State.String()), Now: now, MaxRows: int32(f.Limit),
 	})
 	return rows, now, err
 }
@@ -341,22 +320,22 @@ func (s *Service) List(ctx context.Context, f ListFilter) ([]store.ObToken, time
 // Revoke revokes the token id, by caller: only an ACTIVE one, else
 // *NotActive. ErrNotFound for an id the service does not know. Audited.
 func (s *Service) Revoke(ctx context.Context, caller Caller, id string) (store.ObToken, time.Time, error) {
-	entry := audit.Entry{Actor: caller.Subject, Roles: caller.Roles, Operation: audit.Revoke}
+	entry := audit.Entry{Actor: caller.Subject, Roles: caller.Roles, Operation: apigen.AuditEntryOperationRevoke}
 	now := s.now()
 	row, err := s.revoke(ctx, caller, id, now)
 	if row.ID != "" {
-		entry.TokenID, entry.Kind, entry.TokenHint = row.ID, row.Kind, audit.HintOfHash(row.TokenHash)
+		entry.TokenID, entry.Kind, entry.TokenHint = row.ID, KindOf(row), audit.HintOfHash(row.TokenHash)
 	}
 	var na *NotActive
 	switch {
 	case err == nil:
-		entry.Outcome = audit.OK
+		entry.Outcome = apigen.AuditEntryOutcomeOk
 	case errors.Is(err, ErrNotFound):
-		entry.Outcome, entry.Reason = audit.Refused, audit.ReasonUnknown
+		entry.Outcome, entry.Reason = apigen.AuditEntryOutcomeRefused, audit.ReasonUnknown
 	case errors.As(err, &na):
-		entry.Outcome, entry.Reason = audit.Refused, reasonOf(na.State)
+		entry.Outcome, entry.Reason = apigen.AuditEntryOutcomeRefused, reasonOf(na.State)
 	default:
-		entry.Outcome, entry.Detail = audit.Failed, err.Error()
+		entry.Outcome, entry.Detail = apigen.AuditEntryOutcomeFailed, err.Error()
 	}
 	s.Audit.Record(ctx, entry)
 	return row, now, err
@@ -385,13 +364,13 @@ func (s *Service) revoke(ctx context.Context, caller Caller, id string, now time
 	return row, &NotActive{State: StateOf(row, now)}
 }
 
-func reasonOf(state string) string {
+func reasonOf(state apigen.State) string {
 	switch state {
-	case Redeemed:
+	case apigen.StateRedeemed:
 		return audit.ReasonUsed
-	case Expired:
+	case apigen.StateExpired:
 		return audit.ReasonExpired
-	case Revoked:
+	case apigen.StateRevoked:
 		return audit.ReasonRevoked
 	}
 	return ""

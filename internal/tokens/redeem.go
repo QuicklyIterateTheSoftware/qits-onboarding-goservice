@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
@@ -30,18 +31,18 @@ var (
 	nameForm = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
-// KindOfToken is the kind the token's letter names, "" for a string that is
-// not of the token form.
-func KindOfToken(token string) string {
+// KindOfToken is the kind the token's letter names, the zero Kind for a string
+// that is not of the token form.
+func KindOfToken(token string) (none apigen.Kind) {
 	if !tokenForm.MatchString(token) {
-		return ""
+		return none
 	}
 	for kind, letter := range letters {
 		if token[len(Prefix)] == letter[0] {
 			return kind
 		}
 	}
-	return ""
+	return none
 }
 
 // ValidPublicKey reports whether key is a WireGuard public key as wg prints
@@ -52,17 +53,6 @@ func ValidPublicKey(key string) bool {
 	}
 	raw, err := base64.StdEncoding.DecodeString(key)
 	return err == nil && len(raw) == 32
-}
-
-// RedeemRequest is the public redeem's body.
-type RedeemRequest struct {
-	Token     string `json:"token"`
-	PublicKey string `json:"publicKey"`
-	Name      string `json:"name"`
-	// Client names the program redeeming, optional. "qits-app" (the qits
-	// Android app) or "qits-cli" on a DEVICE token, or "qits-cli" on a WORKSTATION one, makes the peer managed
-	// CLIENT; anything else, an unknown value too, leaves it MANUAL.
-	Client string `json:"client,omitempty"`
 }
 
 // The Clients that keep their own peer config current.
@@ -78,30 +68,22 @@ const (
 )
 
 // managementOf is the management of the peer a redeem of kind enrolls.
-func managementOf(kind, client string) string {
+func managementOf(kind apigen.Kind, client string) string {
 	switch {
-	case kind == Device && (client == ClientApp || client == ClientCLI):
+	case kind == apigen.KindDevice && (client == ClientApp || client == ClientCLI):
 		return ManagementClient
-	case kind == Workstation && client == ClientCLI:
+	case kind == apigen.KindWorkstation && client == ClientCLI:
 		// `qits onboarding`: its companion keeps the config current, as `network-access up`'s does.
 		return ManagementClient
 	}
 	return ManagementManual
 }
 
-// Next is what the person does after the tunnel is up, by kind.
-type Next struct {
-	Register      string `json:"register,omitempty"`
-	RegisterToken string `json:"registerToken,omitempty"`
-	Idp           string `json:"idp,omitempty"`
-	TargetID      string `json:"targetId,omitempty"`
-}
-
 // Redemption is a redeem's outcome: the tunnel as network-access answered it.
 type Redemption struct {
-	Kind   string
+	Kind   apigen.Kind
 	Tunnel *clients.Tunnel
-	Next   Next
+	Next   apigen.RedeemNext
 }
 
 // Refused is a token that cannot be redeemed: unknown, used, expired or
@@ -151,40 +133,40 @@ const revokeTimeout = 10 * time.Second
 //
 // Errors: *BadRequest, *Refused, ErrNameTaken, *TryAgain; anything else is a
 // failure of this service.
-func (s *Service) Redeem(ctx context.Context, req RedeemRequest) (*Redemption, error) {
-	entry := audit.Entry{Actor: PublicActor, Operation: audit.Redeem, Kind: KindOfToken(req.Token)}
+func (s *Service) Redeem(ctx context.Context, req apigen.RedeemRequest) (*Redemption, error) {
+	entry := audit.Entry{Actor: PublicActor, Operation: apigen.AuditEntryOperationRedeem, Kind: KindOfToken(req.Token)}
 	if req.Token != "" {
 		entry.TokenHint = audit.Hint(req.Token)
 	}
 	out, row, err := s.redeem(ctx, req)
 	if row.ID != "" {
-		entry.TokenID, entry.Kind = row.ID, row.Kind
+		entry.TokenID, entry.Kind = row.ID, KindOf(row)
 	}
 	var bad *BadRequest
 	var refused *Refused
 	var again *TryAgain
 	switch {
 	case err == nil:
-		entry.Outcome, entry.PeerID = audit.OK, out.Tunnel.PeerID
+		entry.Outcome, entry.PeerID = apigen.AuditEntryOutcomeOk, out.Tunnel.PeerID
 		if managementOf(out.Kind, req.Client) == ManagementClient {
 			entry.Detail = "client=" + req.Client
 		}
 	case errors.As(err, &bad):
-		entry.Outcome, entry.Reason, entry.Detail = audit.Refused, audit.ReasonBadRequest, bad.Detail
+		entry.Outcome, entry.Reason, entry.Detail = apigen.AuditEntryOutcomeRefused, audit.ReasonBadRequest, bad.Detail
 	case errors.As(err, &refused):
-		entry.Outcome, entry.Reason = audit.Refused, refused.Reason
+		entry.Outcome, entry.Reason = apigen.AuditEntryOutcomeRefused, refused.Reason
 	case errors.Is(err, ErrNameTaken):
-		entry.Outcome, entry.Reason, entry.Detail = audit.Refused, audit.ReasonNameTaken, err.Error()
+		entry.Outcome, entry.Reason, entry.Detail = apigen.AuditEntryOutcomeRefused, audit.ReasonNameTaken, err.Error()
 	case errors.As(err, &again):
-		entry.Outcome, entry.Reason, entry.Detail = audit.Failed, again.Reason, err.Error()
+		entry.Outcome, entry.Reason, entry.Detail = apigen.AuditEntryOutcomeFailed, again.Reason, err.Error()
 	default:
-		entry.Outcome, entry.Detail = audit.Failed, err.Error()
+		entry.Outcome, entry.Detail = apigen.AuditEntryOutcomeFailed, err.Error()
 	}
 	s.Audit.Record(ctx, entry)
 	return out, err
 }
 
-func (s *Service) redeem(ctx context.Context, req RedeemRequest) (*Redemption, store.ObToken, error) {
+func (s *Service) redeem(ctx context.Context, req apigen.RedeemRequest) (*Redemption, store.ObToken, error) {
 	var none store.ObToken
 	if req.Token == "" {
 		return nil, none, &BadRequest{"token is required"}
@@ -193,13 +175,13 @@ func (s *Service) redeem(ctx context.Context, req RedeemRequest) (*Redemption, s
 		return nil, none, &BadRequest{"publicKey must be a WireGuard public key: 44 characters of base64 over 32 bytes"}
 	}
 	kind := KindOfToken(req.Token)
-	if kind == "" {
+	if kind.IsZero() {
 		// Not of the token form: no token this service ever minted.
 		return nil, none, &Refused{Reason: audit.ReasonUnknown}
 	}
 	name := req.Name
 	switch {
-	case name == "" && kind == Target:
+	case name == "" && kind == apigen.KindTarget:
 		name = DefaultNodeName
 	case name == "":
 		return nil, none, &BadRequest{"name is required: a DNS label such as pixel-8"}
@@ -225,22 +207,26 @@ func (s *Service) redeem(ctx context.Context, req RedeemRequest) (*Redemption, s
 		return nil, none, &TryAgain{Reason: audit.ReasonUpstream, Err: fmt.Errorf("the token could not be read: %w", err)}
 	}
 	now := s.now()
-	if state := StateOf(row, now); state != Active {
+	if state := StateOf(row, now); state != apigen.StateActive {
 		return nil, row, &Refused{Reason: reasonOf(state)}
 	}
 
+	// The row's kind decides, before there is a peer.
+	if kind, err = apigen.ParseKind(row.Kind); err != nil {
+		return nil, row, err
+	}
 	var tunnel *clients.Tunnel
-	switch row.Kind {
-	case Target:
+	switch kind {
+	case apigen.KindTarget:
 		if row.TargetID == nil {
 			return nil, row, errors.New("the TARGET token names no target")
 		}
 		tunnel, err = s.Tunnels.Join(ctx, *row.TargetID, name, req.PublicKey)
 	default:
 		if row.OwnerUserID == nil {
-			return nil, row, errors.New("the " + row.Kind + " token names no owner")
+			return nil, row, errors.New("the " + kind.String() + " token names no owner")
 		}
-		tunnel, err = s.Tunnels.Enroll(ctx, *row.OwnerUserID, name, req.PublicKey, managementOf(row.Kind, req.Client))
+		tunnel, err = s.Tunnels.Enroll(ctx, *row.OwnerUserID, name, req.PublicKey, managementOf(kind, req.Client))
 	}
 	switch {
 	case errors.Is(err, clients.ErrTaken):
@@ -251,10 +237,10 @@ func (s *Service) redeem(ctx context.Context, req RedeemRequest) (*Redemption, s
 		return nil, row, &TryAgain{Reason: audit.ReasonUpstream, Err: err}
 	}
 
-	out := &Redemption{Kind: row.Kind, Tunnel: tunnel}
+	out := &Redemption{Kind: kind, Tunnel: tunnel}
 	var registerID *string
-	switch row.Kind {
-	case Person:
+	switch kind {
+	case apigen.KindPerson:
 		if s.Registers == nil {
 			err = errors.New("no qits-idp client to mint a register token")
 		} else {
@@ -262,13 +248,13 @@ func (s *Service) redeem(ctx context.Context, req RedeemRequest) (*Redemption, s
 			rt, err = s.Registers.MintRegisterToken(ctx)
 			if err == nil {
 				registerID = &rt.ID
-				out.Next = Next{Register: s.Config.SignInURL + "/register?token=" + url.QueryEscape(rt.Token), RegisterToken: rt.Token}
+				out.Next = apigen.RedeemNext{Register: s.Config.SignInURL + "/register?token=" + url.QueryEscape(rt.Token), RegisterToken: rt.Token}
 			}
 		}
-	case Target:
-		out.Next = Next{TargetID: *row.TargetID}
+	case apigen.KindTarget:
+		out.Next = apigen.RedeemNext{TargetID: *row.TargetID}
 	default:
-		out.Next = Next{Idp: s.Config.SignInURL}
+		out.Next = apigen.RedeemNext{Idp: s.Config.SignInURL}
 	}
 	if err == nil {
 		peerID, peerName := tunnel.PeerID, name

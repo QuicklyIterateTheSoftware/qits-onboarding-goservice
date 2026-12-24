@@ -3,21 +3,23 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
 	"qits.wohlben.eu/qits-integrations-golib/apidocs"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
 	"qits.wohlben.eu/qits-integrations-golib/httpx"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 	"qits.wohlben.eu/qits-onboarding-goservice/docs"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/tokens"
@@ -65,211 +67,197 @@ func Register(mux Mux, d Deps) {
 	}
 	q.Handle("GET /q/openapi", apidocs.Handler(docs.OpenAPI))
 	q.HandleFunc("GET /q/health/started", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, health.Response{Status: health.Up, Checks: []health.CheckResult{}})
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.Up, Checks: []health.CheckResult{}})
 	})
 	mux.Handle("/onboarding/q/", http.StripPrefix("/onboarding", q))
 
 	h := &handlers{d: d}
-	gate := func(roles []string, fn http.HandlerFunc) http.Handler {
-		var out http.Handler = fn
-		if d.Auth != nil {
-			out = d.Auth.Middleware(roles...)(out)
+	gate := func(op apicall.Operation, next http.Handler) http.Handler {
+		answers := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if op == apigen.OpMintToken {
+				// What comes after that many bytes is not read, and no error by itself.
+				r.Body = struct {
+					io.Reader
+					io.Closer
+				}{io.LimitReader(r.Body, maxMintBytes), r.Body}
+			}
+			next.ServeHTTP(w, r)
+		})
+		if d.Auth == nil {
+			return answers
 		}
-		return out
+		return apicall.Roles(d.Auth.Middleware, map[apicall.Operation][]string{
+			apigen.OpMintToken:   WriteRoles,
+			apigen.OpListTokens:  ReadRoles,
+			apigen.OpRevokeToken: WriteRoles,
+			apigen.OpListAudit:   ReadRoles,
+		})(op, answers)
 	}
-	mux.Handle("POST /onboarding/api/tokens", gate(WriteRoles, h.mint))
-	mux.Handle("GET /onboarding/api/tokens", gate(ReadRoles, h.list))
-	mux.Handle("DELETE /onboarding/api/tokens/{id}", gate(WriteRoles, h.revoke))
-	mux.Handle("GET /onboarding/api/audit", gate(ReadRoles, h.audit))
+	wire := apicall.Options{LooseParameters: true}
+	apigen.RegisterOnboardingTokens(mux, h, gate, h.failed, wire)
+	apigen.RegisterOnboardingAudit(mux, h, gate, h.failed, wire)
 }
 
 type handlers struct{ d Deps }
 
-// TokenView is a token as lists show it: never the token, never its hash.
-type TokenView struct {
-	ID            string     `json:"id"`
-	Kind          string     `json:"kind"`
-	Label         string     `json:"label"`
-	State         string     `json:"state"`
-	OwnerUserID   *string    `json:"ownerUserId"`
-	TargetID      *string    `json:"targetId"`
-	MintedBy      string     `json:"mintedBy"`
-	MintedAt      time.Time  `json:"mintedAt"`
-	ExpiresAt     time.Time  `json:"expiresAt"`
-	RedeemedAt    *time.Time `json:"redeemedAt"`
-	PeerID        *string    `json:"peerId"`
-	PeerName      *string    `json:"peerName"`
-	AdoptedUserID *string    `json:"adoptedUserId"`
-	RevokedAt     *time.Time `json:"revokedAt"`
-}
-
-func viewOf(t store.ObToken, now time.Time) TokenView {
-	return TokenView{
-		ID: t.ID, Kind: t.Kind, Label: t.Label, State: tokens.StateOf(t, now),
+// viewOf is a token as lists show it: never the token, never its hash.
+func viewOf(t store.ObToken, now time.Time) apigen.OnboardingToken {
+	return apigen.OnboardingToken{
+		ID: t.ID, Kind: tokens.KindOf(t), Label: t.Label, State: tokens.StateOf(t, now),
 		OwnerUserID: t.OwnerUserID, TargetID: t.TargetID, MintedBy: t.MintedBy,
 		MintedAt: t.MintedAt.UTC(), ExpiresAt: t.ExpiresAt.UTC(), RedeemedAt: utc(t.RedeemedAt),
 		PeerID: t.PeerID, PeerName: t.PeerName, AdoptedUserID: t.AdoptedUserID, RevokedAt: utc(t.RevokedAt),
 	}
 }
 
-// MintAnswer is the mint's answer, the one place the token appears.
-type MintAnswer struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	Label     string    `json:"label"`
-	State     string    `json:"state"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	Token     string    `json:"token"`
-	PageURL   string    `json:"pageUrl"`
-	RedeemURL string    `json:"redeemUrl"`
-	Line      string    `json:"line"`
+func badRequest(detail string) apigen.Error {
+	return apigen.Error{Detail: detail, Error: audit.ReasonBadRequest}
 }
 
-// AuditView is one ob_audit row.
-type AuditView struct {
-	ID        string    `json:"id"`
-	At        time.Time `json:"at"`
-	Actor     string    `json:"actor"`
-	Roles     []string  `json:"roles"`
-	Operation string    `json:"operation"`
-	TokenID   *string   `json:"tokenId"`
-	TokenHint *string   `json:"tokenHint"`
-	Kind      *string   `json:"kind"`
-	Outcome   string    `json:"outcome"`
-	Reason    *string   `json:"reason"`
-	PeerID    *string   `json:"peerId"`
-	Detail    *string   `json:"detail"`
-}
+// maxMintBytes is how much of a mint's body is read.
+const maxMintBytes = 64 << 10
 
-func (h *handlers) mint(w http.ResponseWriter, r *http.Request) {
-	caller := tokens.CallerOf(auth.ClaimsFrom(r.Context()))
-	var req tokens.MintRequest
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = json.Unmarshal(raw, &req)
-	}
+// mintRequest reads a mint's body. The document leaves kind open: one that is
+// a text but no kind breaks a rule of the mint, which says so itself, as it
+// does for none.
+func mintRequest(call apigen.MintTokenCall) (tokens.MintRequest, error) {
+	body, err := call.Body(maxMintBytes)
 	if err != nil {
-		h.d.Audit.Record(r.Context(), audit.Entry{Actor: caller.Subject, Roles: caller.Roles, Operation: audit.Mint,
-			Outcome: audit.Refused, Reason: audit.ReasonBadRequest, Detail: "the body is not a mint request"})
-		writeError(w, http.StatusBadRequest, audit.ReasonBadRequest, "the body is not a mint request: {kind, label, ttl?, targetId?, ownerUserId?}")
-		return
+		return tokens.MintRequest{}, err
 	}
-	m, err := h.d.Tokens.Mint(r.Context(), caller, req)
+	var kind string
+	if body.Kind != nil {
+		if err := json.Unmarshal(body.Kind, &kind); err != nil {
+			return tokens.MintRequest{}, err
+		}
+	}
+	req := tokens.MintRequest{Label: body.Label, TTL: body.TTL, TargetID: body.TargetID, OwnerUserID: body.OwnerUserID}
+	req.Kind, _ = apigen.ParseKind(kind)
+	return req, nil
+}
+
+func (h *handlers) MintToken(ctx context.Context, call apigen.MintTokenCall) (none apigen.MintTokenAnswer, _ error) {
+	caller := tokens.CallerOf(auth.ClaimsFrom(ctx))
+	req, err := mintRequest(call)
+	if err != nil {
+		h.d.Audit.Record(ctx, audit.Entry{Actor: caller.Subject, Roles: caller.Roles, Operation: apigen.AuditEntryOperationMint,
+			Outcome: apigen.AuditEntryOutcomeRefused, Reason: audit.ReasonBadRequest, Detail: "the body is not a mint request"})
+		return apigen.MintToken400(badRequest("the body is not a mint request: {kind, label, ttl?, targetId?, ownerUserId?}")), nil
+	}
+	m, err := h.d.Tokens.Mint(ctx, caller, req)
 	var bad *tokens.BadRequest
 	switch {
 	case errors.As(err, &bad):
-		writeError(w, http.StatusBadRequest, audit.ReasonBadRequest, bad.Detail)
-		return
+		return apigen.MintToken400(badRequest(bad.Detail)), nil
 	case errors.Is(err, tokens.ErrUpstream):
-		writeError(w, http.StatusBadGateway, audit.ReasonUpstream, "qits-system could not say whether the target exists")
-		return
+		return apigen.MintToken502(apigen.Error{Detail: "qits-system could not say whether the target exists", Error: audit.ReasonUpstream}), nil
 	case err != nil:
-		h.fail(w, r, err)
-		return
+		return none, err
 	}
-	writeJSON(w, http.StatusCreated, MintAnswer{
-		ID: m.Token.ID, Kind: m.Token.Kind, Label: m.Token.Label, State: m.State, ExpiresAt: m.Token.ExpiresAt.UTC(),
+	return apigen.MintToken201(apigen.MintedToken{
+		ID: m.Token.ID, Kind: m.Kind, Label: m.Token.Label, State: m.State, ExpiresAt: m.Token.ExpiresAt.UTC(),
 		Token: m.Secret, PageURL: m.PageURL, RedeemURL: m.RedeemURL, Line: m.Line,
-	})
+	}), nil
 }
 
-func (h *handlers) list(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	f := tokens.ListFilter{State: strings.ToUpper(strings.TrimSpace(q.Get("state"))), Kind: strings.ToUpper(strings.TrimSpace(q.Get("kind")))}
-	if f.State != "" && !tokens.IsState(f.State) {
-		writeError(w, http.StatusBadRequest, audit.ReasonBadRequest, "state must be one of ACTIVE, REDEEMED, EXPIRED, REVOKED")
-		return
+func (h *handlers) ListTokens(ctx context.Context, call apigen.ListTokensCall) (none apigen.ListTokensAnswer, _ error) {
+	var f tokens.ListFilter
+	var err error
+	f.State, err = call.State()
+	if f.State, err = apicall.AnyCase(apigen.ParseState, f.State, err); err != nil {
+		return apigen.ListTokens400(badRequest("state must be one of ACTIVE, REDEEMED, EXPIRED, REVOKED")), nil
 	}
-	if f.Kind != "" && !tokens.IsKind(f.Kind) {
-		writeError(w, http.StatusBadRequest, audit.ReasonBadRequest, "kind must be one of PERSON, DEVICE, WORKSTATION, TARGET")
-		return
+	f.Kind, err = call.Kind()
+	if f.Kind, err = apicall.AnyCase(apigen.ParseKind, f.Kind, err); err != nil {
+		return apigen.ListTokens400(badRequest("kind must be one of PERSON, DEVICE, WORKSTATION, TARGET")), nil
 	}
-	limit, ok := parseLimit(w, q.Get("limit"))
-	if !ok {
-		return
+	var ok bool
+	if f.Limit, ok = limitOf(call.Limit()); !ok {
+		return apigen.ListTokens400(badRequest(limitRule)), nil
 	}
-	f.Limit = limit
-	rows, now, err := h.d.Tokens.List(r.Context(), f)
+	rows, now, err := h.d.Tokens.List(ctx, f)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return none, err
 	}
-	out := make([]TokenView, 0, len(rows))
+	out := make([]apigen.OnboardingToken, 0, len(rows))
 	for _, t := range rows {
 		out = append(out, viewOf(t, now))
 	}
-	writeJSON(w, http.StatusOK, struct {
-		Tokens []TokenView `json:"tokens"`
-	}{out})
+	return apigen.ListTokens200(apigen.OnboardingTokenList{Tokens: out}), nil
 }
 
-func (h *handlers) revoke(w http.ResponseWriter, r *http.Request) {
-	caller := tokens.CallerOf(auth.ClaimsFrom(r.Context()))
-	row, now, err := h.d.Tokens.Revoke(r.Context(), caller, r.PathValue("id"))
+func (h *handlers) RevokeToken(ctx context.Context, call apigen.RevokeTokenCall) (none apigen.RevokeTokenAnswer, _ error) {
+	caller := tokens.CallerOf(auth.ClaimsFrom(ctx))
+	row, now, err := h.d.Tokens.Revoke(ctx, caller, call.ID())
 	var na *tokens.NotActive
 	switch {
 	case errors.Is(err, tokens.ErrNotFound):
-		writeError(w, http.StatusNotFound, "not-found", "no token with this id")
-		return
+		return apigen.RevokeToken404(apigen.Error{Detail: "no token with this id", Error: "not-found"}), nil
 	case errors.As(err, &na):
-		writeError(w, http.StatusConflict, "not-active", "only an ACTIVE token can be revoked; this one is "+na.State)
-		return
+		return apigen.RevokeToken409(apigen.Error{Detail: "only an ACTIVE token can be revoked; this one is " + na.State.String(), Error: "not-active"}), nil
 	case err != nil:
-		h.fail(w, r, err)
-		return
+		return none, err
 	}
-	writeJSON(w, http.StatusOK, viewOf(row, now))
+	return apigen.RevokeToken200(viewOf(row, now)), nil
 }
 
-func (h *handlers) audit(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	tokenID := strings.TrimSpace(q.Get("tokenId"))
+func (h *handlers) ListAudit(ctx context.Context, call apigen.ListAuditCall) (none apigen.ListAuditAnswer, _ error) {
+	tokenID := strings.TrimSpace(call.TokenID())
 	if tokenID != "" {
 		id, err := ids.Parse(tokenID)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, audit.ReasonBadRequest, "tokenId is not a UUID")
-			return
+			return apigen.ListAudit400(badRequest("tokenId is not a UUID")), nil
 		}
 		tokenID = id.String()
 	}
-	limit, ok := parseLimit(w, q.Get("limit"))
+	limit, ok := limitOf(call.Limit())
 	if !ok {
-		return
+		return apigen.ListAudit400(badRequest(limitRule)), nil
 	}
-	rows, err := h.d.Audit.List(r.Context(), tokenID, limit)
+	rows, err := h.d.Audit.List(ctx, tokenID, limit)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return none, err
 	}
-	out := make([]AuditView, 0, len(rows))
+	out := make([]apigen.AuditEntry, 0, len(rows))
 	for _, a := range rows {
 		roles := a.Roles
 		if roles == nil {
 			roles = []string{}
 		}
-		out = append(out, AuditView{ID: a.ID, At: a.At.UTC(), Actor: a.Actor, Roles: roles, Operation: a.Operation,
-			TokenID: a.TokenID, TokenHint: a.TokenHint, Kind: a.Kind, Outcome: a.Outcome, Reason: a.Reason,
+		// The columns' CHECKs allow the document's words only.
+		operation, err := apigen.ParseAuditEntryOperation(a.Operation)
+		if err != nil {
+			return none, err
+		}
+		outcome, err := apigen.ParseAuditEntryOutcome(a.Outcome)
+		if err != nil {
+			return none, err
+		}
+		out = append(out, apigen.AuditEntry{ID: a.ID, At: a.At.UTC(), Actor: a.Actor, Roles: roles, Operation: operation,
+			TokenID: a.TokenID, TokenHint: a.TokenHint, Kind: a.Kind, Outcome: outcome, Reason: a.Reason,
 			PeerID: a.PeerID, Detail: a.Detail})
 	}
-	writeJSON(w, http.StatusOK, struct {
-		Entries []AuditView `json:"entries"`
-	}{out})
+	return apigen.ListAudit200(apigen.AuditEntryList{Entries: out}), nil
 }
 
-func parseLimit(w http.ResponseWriter, raw string) (int, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+const limitRule = "limit must be a number from 1 to 1000"
+
+// limitOf is the limit a call gives, DefaultLimit for none.
+func limitOf(limit *int32, err error) (int, bool) {
+	switch {
+	case err != nil:
+		return 0, false
+	case limit == nil:
 		return DefaultLimit, true
 	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 1 || n > MaxLimit {
-		writeError(w, http.StatusBadRequest, audit.ReasonBadRequest, "limit must be a number from 1 to 1000")
-		return 0, false
-	}
-	return n, true
+	return int(*limit), *limit >= 1 && *limit <= MaxLimit
 }
 
-func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
+// failed is the 500 of a call that ended in err, which only the log names.
+func (h *handlers) failed(r *http.Request, err error) any {
 	log := h.d.Log
 	if log == nil {
 		log = slog.Default()
@@ -279,7 +267,7 @@ func (h *handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		level = slog.LevelDebug // the caller left; nothing is wrong here (qits-4800)
 	}
 	log.Log(r.Context(), level, "an onboarding request failed", "path", r.URL.Path, "error", err)
-	writeError(w, http.StatusInternalServerError, "internal", "the request failed; the service log says why")
+	return apigen.Error{Detail: "the request failed; the service log says why", Error: "internal"}
 }
 
 func utc(t *time.Time) *time.Time {
@@ -288,15 +276,4 @@ func utc(t *time.Time) *time.Time {
 	}
 	u := t.UTC()
 	return &u
-}
-
-func writeError(w http.ResponseWriter, status int, code, detail string) {
-	writeJSON(w, status, map[string]string{"error": code, "detail": detail})
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
 }

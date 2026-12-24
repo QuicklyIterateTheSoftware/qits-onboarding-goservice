@@ -29,6 +29,8 @@ import (
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/config"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/tokens"
@@ -100,7 +102,7 @@ func Page(l Links) (string, error) {
 type Deps struct {
 	Links Links
 	// Redeem spends a token (tokens.Service.Redeem).
-	Redeem func(ctx context.Context, req tokens.RedeemRequest) (*tokens.Redemption, error)
+	Redeem func(ctx context.Context, req apigen.RedeemRequest) (*tokens.Redemption, error)
 	// Helper holds the node helper; nil before the first fetch.
 	Helper interface{ Bytes() []byte }
 	// Audit records the redeems refused before they reach Redeem (a body
@@ -115,10 +117,9 @@ type Mux interface {
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
 }
 
-// Register registers the public routes on mux. /onboarding/ and
-// /onboarding/redeem are registered for every method: the page answers GET
-// and HEAD and 404 to the rest, the redeem OPTIONS and POST and 405 to the
-// rest.
+// Register registers the public routes on mux: the operations of
+// docs/openapi.yml, and what the page (404) and the redeem (405) answer to the
+// methods that are none.
 func Register(mux Mux, d Deps) error {
 	script, err := Script(d.Links)
 	if err != nil {
@@ -129,10 +130,27 @@ func Register(mux Mux, d Deps) error {
 		return err
 	}
 	h := &handler{d: d, script: []byte(script), page: []byte(page)}
-	mux.HandleFunc("GET "+Prefix, h.entry)
-	mux.HandleFunc(Prefix+"/{$}", h.servePage)
-	mux.HandleFunc(Prefix+"/redeem", h.redeem)
-	mux.HandleFunc("GET "+Prefix+"/qits-node-tunnel", h.helper)
+	gate := func(op apicall.Operation, next http.Handler) http.Handler {
+		if op != apigen.OpRedeemToken && op != apigen.OpRedeemTokenPreflight {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// The page runs in an opaque origin (qits-public's sandbox), so its fetch
+			// carries Origin: null; no credentials are involved.
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			next.ServeHTTP(w, r)
+		})
+	}
+	apigen.RegisterOnboardingPublic(mux, h, gate, h.failed)
+	// With the page's path known for every method, Go's mux redirects the bare
+	// prefix there whatever the method, where the answer is 404.
+	mux.HandleFunc(Prefix+"/{$}", http.NotFound)
+	mux.HandleFunc(Prefix+"/redeem", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", "POST, OPTIONS")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_ = json.NewEncoder(w).Encode(apigen.Error{Error: "method-not-allowed"})
+	})
 	return nil
 }
 
@@ -168,8 +186,8 @@ func (h *handler) log() *slog.Logger {
 	return slog.Default()
 }
 
-// entry is the bare prefix: the script for curl, the page for a browser.
-func (h *handler) entry(w http.ResponseWriter, r *http.Request) {
+// GetOnboardingScript is the bare prefix: the script for curl, the page for a browser.
+func (h *handler) GetOnboardingScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Vary", "Accept")
 	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
 		w.Header().Set("Location", Prefix+"/")
@@ -184,11 +202,8 @@ func (h *handler) entry(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *handler) servePage(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.NotFound(w, r)
-		return
-	}
+// GetRedeemPage is the page.
+func (h *handler) GetRedeemPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Length", strconv.Itoa(len(h.page)))
@@ -198,7 +213,8 @@ func (h *handler) servePage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *handler) helper(w http.ResponseWriter, r *http.Request) {
+// GetNodeTunnel is the node helper, from memory.
+func (h *handler) GetNodeTunnel(w http.ResponseWriter, r *http.Request) {
 	var b []byte
 	if h.d.Helper != nil {
 		b = h.d.Helper.Bytes()
@@ -219,88 +235,58 @@ func (h *handler) helper(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// RedeemAnswer is the redeem's 201: peerId, tunnelIp and edge exactly as
+// RedeemTokenPreflight is the redeem's CORS preflight.
+func (h *handler) RedeemTokenPreflight(context.Context, apigen.RedeemTokenPreflightCall) (apigen.RedeemTokenPreflightAnswer, error) {
+	return apigen.RedeemTokenPreflight204().
+		With("Access-Control-Allow-Methods", "POST").
+		With("Access-Control-Allow-Headers", "Content-Type").
+		With("Access-Control-Max-Age", "600"), nil
+}
+
+// RedeemToken spends a token. It answers peerId, tunnelIp and edge exactly as
 // network-access answered them (the GET /peers/{id}/tunnel shape), then what
 // comes next.
-type RedeemAnswer struct {
-	Kind     string          `json:"kind"`
-	PeerID   string          `json:"peerId"`
-	TunnelIP string          `json:"tunnelIp"`
-	Edge     json.RawMessage `json:"edge"`
-	Next     tokens.Next     `json:"next"`
-}
-
-func cors(w http.ResponseWriter) {
-	// The page runs in an opaque origin (qits-public's sandbox), so its fetch
-	// carries Origin: null; no credentials are involved.
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-}
-
-func (h *handler) redeem(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodOptions:
-		cors(w)
-		w.Header().Set("Access-Control-Allow-Methods", "POST")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		w.Header().Set("Access-Control-Max-Age", "600")
-		w.WriteHeader(http.StatusNoContent)
-		return
-	case http.MethodPost:
-	default:
-		w.Header().Set("Allow", "POST, OPTIONS")
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method-not-allowed"})
-		return
-	}
-	cors(w)
-
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRedeemBytes))
+func (h *handler) RedeemToken(ctx context.Context, call apigen.RedeemTokenCall) (apigen.RedeemTokenAnswer, error) {
+	req, err := call.Body(MaxRedeemBytes)
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		h.refuse(r.Context(), "the body is larger than 4 KiB")
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "too-large", "detail": "the body is larger than 4 KiB"})
-		return
+		const detail = "the body is larger than 4 KiB"
+		h.refuse(ctx, detail)
+		return apigen.RedeemToken413(apigen.Error{Detail: detail, Error: "too-large"}), nil
 	}
-	var req tokens.RedeemRequest
-	if err == nil {
-		if mt, _, perr := mime.ParseMediaType(r.Header.Get("Content-Type")); perr != nil || mt != "application/json" {
-			err = errors.New("not application/json")
-		}
-	}
-	if err == nil {
-		err = json.Unmarshal(raw, &req)
-	}
-	if err != nil {
+	if mt, _, perr := mime.ParseMediaType(call.ContentType()); err != nil || perr != nil || mt != "application/json" {
 		const detail = "the body is not JSON {token, publicKey, name[, client]} (Content-Type: application/json)"
-		h.refuse(r.Context(), detail)
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad-request", "detail": detail})
-		return
+		h.refuse(ctx, detail)
+		return apigen.RedeemToken400(apigen.Error{Detail: detail, Error: "bad-request"}), nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), redeemTimeout)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), redeemTimeout)
 	defer cancel()
-	out, err := h.d.Redeem(ctx, req)
+	out, err := h.d.Redeem(rctx, req)
 	var bad *tokens.BadRequest
 	var refused *tokens.Refused
 	var again *tokens.TryAgain
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusCreated, RedeemAnswer{Kind: out.Kind, PeerID: out.Tunnel.PeerID,
-			TunnelIP: out.Tunnel.TunnelIP, Edge: out.Tunnel.Edge, Next: out.Next})
+		return apigen.RedeemToken201(apigen.Redeemed{Kind: out.Kind, PeerID: out.Tunnel.PeerID,
+			TunnelIP: out.Tunnel.TunnelIP, Edge: out.Tunnel.Edge, Next: out.Next}), nil
 	case errors.As(err, &bad):
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad-request", "detail": bad.Detail})
+		return apigen.RedeemToken400(apigen.Error{Detail: bad.Detail, Error: "bad-request"}), nil
 	case errors.As(err, &refused):
 		// One answer for unknown, used, expired and revoked.
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "token-refused"})
+		return apigen.RedeemToken403(apigen.Error{Error: "token-refused"}), nil
 	case errors.Is(err, tokens.ErrNameTaken):
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "name-taken"})
-	case errors.As(err, &again):
-		w.Header().Set("Retry-After", "5")
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "try-again"})
-	default:
-		h.log().ErrorContext(r.Context(), "a redeem failed", "error", err)
-		w.Header().Set("Retry-After", "5")
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "try-again"})
+		return apigen.RedeemToken409(apigen.Error{Error: "name-taken"}), nil
+	case !errors.As(err, &again):
+		h.log().ErrorContext(ctx, "a redeem failed", "error", err)
 	}
+	return apigen.RedeemToken503(apigen.Error{Error: "try-again"}).With("Retry-After", "5"), nil
+}
+
+// failed is the 500 of an answer that could not be written.
+func (h *handler) failed(r *http.Request, err error) any {
+	h.log().ErrorContext(r.Context(), "a public request failed", "path", r.URL.Path, "error", err)
+	return apigen.Error{Error: "internal"}
 }
 
 // refuse audits a redeem refused before it reached the domain.
@@ -308,12 +294,6 @@ func (h *handler) refuse(ctx context.Context, detail string) {
 	if h.d.Audit == nil {
 		return
 	}
-	h.d.Audit(ctx, audit.Entry{Actor: tokens.PublicActor, Operation: audit.Redeem, Outcome: audit.Refused,
+	h.d.Audit(ctx, audit.Entry{Actor: tokens.PublicActor, Operation: apigen.AuditEntryOperationRedeem, Outcome: apigen.AuditEntryOutcomeRefused,
 		Reason: audit.ReasonBadRequest, Detail: detail})
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
 }

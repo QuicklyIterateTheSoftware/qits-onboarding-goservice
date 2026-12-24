@@ -1,0 +1,13 @@
+# The routes that are no operation the generated code registers. openapigen check refuses any
+# other route registered by hand (qits-4859).
+exceptions:
+  - route: /onboarding/q/
+    reason: health and the OpenAPI document
+  - route: GET /q/openapi
+    reason: the OpenAPI document, below /onboarding/q/
+  - route: GET /q/health/started
+    reason: a health probe, below /onboarding/q/
+  - route: /onboarding/redeem
+    reason: the 405 of every method but POST and OPTIONS, where the public side answers any other route 404
+  - route: /onboarding/{$}
+    reason: the 404 of every method but GET, which keeps the redirect of the bare prefix the same for all methods

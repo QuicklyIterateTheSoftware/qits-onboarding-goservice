@@ -46,12 +46,24 @@ func start(t *testing.T) (*testkit.Env, *providerStates, func(*http.Request)) {
 	return env, &providerStates{t: t, env: env}, prepare
 }
 
-// specPaths registers a route under the path the spec gives it: only Go
-// writes {$} for a path that ends there.
+// specPaths registers a route under the path the document gives it: only Go
+// writes {$} for a path that ends there. As a subtree it stands for every
+// method, or it would conflict with the subtree of the health probes.
 type specPaths struct{ contracts.Mux }
 
+func (m specPaths) Handle(pattern string, handler http.Handler) {
+	if path, ends := strings.CutSuffix(pattern, "{$}"); ends {
+		pattern = path[strings.Index(path, "/"):]
+	}
+	m.Mux.Handle(pattern, handler)
+}
+
+// HandleFunc leaves out the page's 404 to the other methods, no operation: its
+// path is the one Handle registers.
 func (m specPaths) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
-	m.Mux.HandleFunc(strings.TrimSuffix(pattern, "{$}"), handler)
+	if !strings.HasSuffix(pattern, "{$}") {
+		m.Mux.HandleFunc(pattern, handler)
+	}
 }
 
 // TestOpenAPI holds docs/openapi.yml to the routes.

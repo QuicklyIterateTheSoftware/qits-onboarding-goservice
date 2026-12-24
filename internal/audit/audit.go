@@ -11,22 +11,8 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-integrations-golib/ids"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
-)
-
-// Operations.
-const (
-	Mint   = "MINT"
-	Revoke = "REVOKE"
-	Redeem = "REDEEM"
-	Adopt  = "ADOPT"
-)
-
-// Outcomes.
-const (
-	OK      = "OK"
-	Refused = "REFUSED"
-	Failed  = "FAILED"
 )
 
 // Reasons.
@@ -50,11 +36,11 @@ const (
 type Entry struct {
 	Actor     string
 	Roles     []string
-	Operation string
-	TokenID   string // "" when the token is unknown
-	TokenHint string // first 12 hex of sha256(token)
-	Kind      string
-	Outcome   string
+	Operation apigen.AuditEntryOperation
+	TokenID   string      // "" when the token is unknown
+	TokenHint string      // first 12 hex of sha256(token)
+	Kind      apigen.Kind // zero when the call names none
+	Outcome   apigen.AuditEntryOutcome
 	Reason    string
 	PeerID    string
 	Detail    string
@@ -98,8 +84,8 @@ func (r *Recorder) Record(ctx context.Context, e Entry) {
 	if roles == nil {
 		roles = []string{}
 	}
-	attrs := []any{"operation", e.Operation, "outcome", e.Outcome, "actor", e.Actor,
-		"token_id", e.TokenID, "kind", e.Kind}
+	attrs := []any{"operation", e.Operation.String(), "outcome", e.Outcome.String(), "actor", e.Actor,
+		"token_id", e.TokenID, "kind", e.Kind.String()}
 	if e.Reason != "" {
 		attrs = append(attrs, "reason", e.Reason)
 	}
@@ -109,10 +95,10 @@ func (r *Recorder) Record(ctx context.Context, e Entry) {
 	if e.Detail != "" {
 		attrs = append(attrs, "detail", e.Detail)
 	}
-	if e.Outcome == OK {
-		log.InfoContext(ctx, "onboarding "+e.Operation, attrs...)
+	if e.Outcome == apigen.AuditEntryOutcomeOk {
+		log.InfoContext(ctx, "onboarding "+e.Operation.String(), attrs...)
 	} else {
-		log.WarnContext(ctx, "onboarding "+e.Operation+" "+e.Outcome, attrs...)
+		log.WarnContext(ctx, "onboarding "+e.Operation.String()+" "+e.Outcome.String(), attrs...)
 	}
 	if r.Queries == nil {
 		return
@@ -122,11 +108,11 @@ func (r *Recorder) Record(ctx context.Context, e Entry) {
 		At:        now().UTC(),
 		Actor:     e.Actor,
 		Roles:     roles,
-		Operation: e.Operation,
+		Operation: e.Operation.String(),
 		TokenID:   opt(e.TokenID),
 		TokenHint: opt(e.TokenHint),
-		Kind:      opt(e.Kind),
-		Outcome:   e.Outcome,
+		Kind:      opt(e.Kind.String()),
+		Outcome:   e.Outcome.String(),
 		Reason:    opt(e.Reason),
 		PeerID:    opt(e.PeerID),
 		Detail:    opt(e.Detail),

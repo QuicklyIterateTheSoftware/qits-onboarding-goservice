@@ -32,6 +32,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
@@ -181,8 +182,8 @@ func (a *Adopter) adopt(ctx context.Context, row store.ObToken) {
 			log.WarnContext(ctx, "the hand-over could not be recorded; trying again on the next pass", "error", err)
 			return
 		}
-		a.Audit.Record(ctx, audit.Entry{Actor: a.actor(), Operation: audit.Adopt, TokenID: row.ID, Kind: row.Kind,
-			Outcome: audit.OK, PeerID: *row.PeerID, Detail: "owner " + user})
+		a.Audit.Record(ctx, audit.Entry{Actor: a.actor(), Operation: apigen.AuditEntryOperationAdopt, TokenID: row.ID, Kind: apigen.KindPerson,
+			Outcome: apigen.AuditEntryOutcomeOk, PeerID: *row.PeerID, Detail: "owner " + user})
 	case errors.Is(err, clients.ErrNotEnrolled):
 		a.close(ctx, row, audit.ReasonPeerGone, err.Error())
 	case errors.Is(err, clients.ErrTaken):
@@ -202,8 +203,8 @@ func (a *Adopter) close(ctx context.Context, row store.ObToken, reason, detail s
 			"token_id", row.ID, "reason", reason, "error", err)
 		return
 	}
-	a.Audit.Record(ctx, audit.Entry{Actor: a.actor(), Operation: audit.Adopt, TokenID: row.ID, Kind: row.Kind,
-		Outcome: audit.Failed, Reason: reason, PeerID: deref(row.PeerID), Detail: detail})
+	a.Audit.Record(ctx, audit.Entry{Actor: a.actor(), Operation: apigen.AuditEntryOperationAdopt, TokenID: row.ID, Kind: apigen.KindPerson,
+		Outcome: apigen.AuditEntryOutcomeFailed, Reason: reason, PeerID: deref(row.PeerID), Detail: detail})
 }
 
 func (a *Adopter) now() time.Time {

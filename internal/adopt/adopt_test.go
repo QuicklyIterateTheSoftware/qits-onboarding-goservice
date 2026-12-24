@@ -8,6 +8,7 @@ import (
 
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/adopt"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/testkit"
@@ -25,11 +26,11 @@ var admin = tokens.Caller{Subject: "admin-user", Roles: []string{"qits:admin"}, 
 func person(t *testing.T, env *testkit.Env) store.ObToken {
 	t.Helper()
 	ctx := context.Background()
-	m, err := env.Tokens.Mint(ctx, admin, tokens.MintRequest{Kind: tokens.Person, Label: "a new colleague"})
+	m, err := env.Tokens.Mint(ctx, admin, tokens.MintRequest{Kind: apigen.KindPerson, Label: "a new colleague"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.Tokens.Redeem(ctx, tokens.RedeemRequest{Token: m.Secret, PublicKey: pubKey, Name: "laptop"}); err != nil {
+	if _, err := env.Tokens.Redeem(ctx, apigen.RedeemRequest{Token: m.Secret, PublicKey: pubKey, Name: "laptop"}); err != nil {
 		t.Fatalf("redeem: %v", err)
 	}
 	return row(t, env, m.Token.ID)
@@ -41,7 +42,7 @@ func seed(t *testing.T, env *testkit.Env, ago time.Duration) store.ObToken {
 	t.Helper()
 	now := time.Now().UTC()
 	owner := "admin-user"
-	r := env.Seed(t, store.InsertTokenParams{ID: ids.New().String(), Kind: tokens.Person, TokenHash: []byte(ids.New().String()),
+	r := env.Seed(t, store.InsertTokenParams{ID: ids.New().String(), Kind: apigen.KindPerson.String(), TokenHash: []byte(ids.New().String()),
 		Label: "seeded", OwnerUserID: &owner, MintedBy: owner, MintedAt: now.Add(-ago - time.Hour), ExpiresAt: now.Add(-ago + time.Hour)})
 	register := ids.New().String()
 	env.Idp.AddRegisterToken(register)
@@ -75,7 +76,7 @@ func adoptions(t *testing.T, env *testkit.Env) []store.ObAudit {
 	}
 	var out []store.ObAudit
 	for _, r := range rows {
-		if r.Operation == audit.Adopt {
+		if r.Operation == apigen.AuditEntryOperationAdopt.String() {
 			out = append(out, r)
 		}
 	}
@@ -127,8 +128,8 @@ func TestARegisteredPersonGetsThePeer(t *testing.T) {
 	if str(r.AdoptedUserID) != "new-user" || r.AdoptedAt == nil {
 		t.Errorf("the row %+v", r)
 	}
-	if got := adoptions(t, env); len(got) != 1 || got[0].Outcome != audit.OK || got[0].Actor != testkit.AdoptActor ||
-		str(got[0].TokenID) != tok.ID || str(got[0].PeerID) != *tok.PeerID || str(got[0].Kind) != tokens.Person {
+	if got := adoptions(t, env); len(got) != 1 || got[0].Outcome != apigen.AuditEntryOutcomeOk.String() || got[0].Actor != testkit.AdoptActor ||
+		str(got[0].TokenID) != tok.ID || str(got[0].PeerID) != *tok.PeerID || str(got[0].Kind) != apigen.KindPerson.String() {
 		t.Errorf("the audit %+v", got)
 	}
 
@@ -163,7 +164,7 @@ func closed(t *testing.T, env *testkit.Env, a *adopt.Adopter, tok store.ObToken,
 		t.Errorf("the row %+v", r)
 	}
 	got := adoptions(t, env)
-	if len(got) != 1 || got[0].Outcome != audit.Failed || str(got[0].Reason) != reason || str(got[0].TokenID) != tok.ID {
+	if len(got) != 1 || got[0].Outcome != apigen.AuditEntryOutcomeFailed.String() || str(got[0].Reason) != reason || str(got[0].TokenID) != tok.ID {
 		t.Fatalf("the audit %+v", got)
 	}
 	reads, calls := len(env.Idp.RegisterTokenReads()), len(handOvers(env))
@@ -234,7 +235,7 @@ func TestATransientFailureIsTriedAgainWithNoAudit(t *testing.T) {
 	if r := row(t, env, tok.ID); str(r.AdoptedUserID) != "new-user" {
 		t.Errorf("the retry did not hand over: %+v", r)
 	}
-	if got := adoptions(t, env); len(got) != 1 || got[0].Outcome != audit.OK {
+	if got := adoptions(t, env); len(got) != 1 || got[0].Outcome != apigen.AuditEntryOutcomeOk.String() {
 		t.Errorf("the audit %+v", got)
 	}
 }

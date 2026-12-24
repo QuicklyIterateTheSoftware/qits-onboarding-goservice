@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"qits.wohlben.eu/qits-onboarding-goservice/internal/api"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/testkit"
 )
@@ -19,7 +19,7 @@ const targetID = "0193b6e2-1111-7000-8000-000000000001"
 
 var tokenForm = regexp.MustCompile(`^qits_onb_[pdwt]_[A-Za-z0-9_-]{43}$`)
 
-type mintAnswer = api.MintAnswer
+type mintAnswer = apigen.MintedToken
 
 type harness struct {
 	*testkit.Env
@@ -52,26 +52,26 @@ func (h *harness) mint(t *testing.T, bearer string, body map[string]any) (int, m
 	return status, ok, bad
 }
 
-func (h *harness) list(t *testing.T, bearer, query string) []api.TokenView {
+func (h *harness) list(t *testing.T, bearer, query string) []apigen.OnboardingToken {
 	t.Helper()
 	status, raw := h.Do(t, bearer, http.MethodGet, "/onboarding/api/tokens"+query, nil)
 	if status != http.StatusOK {
 		t.Fatalf("list%s answered %d: %s", query, status, raw)
 	}
-	var out struct{ Tokens []api.TokenView }
+	var out struct{ Tokens []apigen.OnboardingToken }
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
 	return out.Tokens
 }
 
-func (h *harness) audit(t *testing.T, query string) []api.AuditView {
+func (h *harness) audit(t *testing.T, query string) []apigen.AuditEntry {
 	t.Helper()
 	status, raw := h.Do(t, h.admin, http.MethodGet, "/onboarding/api/audit"+query, nil)
 	if status != http.StatusOK {
 		t.Fatalf("audit answered %d: %s", status, raw)
 	}
-	var out struct{ Entries []api.AuditView }
+	var out struct{ Entries []apigen.AuditEntry }
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestAnAdminMintsEveryKind(t *testing.T) {
 			if !tokenForm.MatchString(m.Token) || len(m.Token) != 54 || !strings.HasPrefix(m.Token, "qits_onb_"+c.letter+"_") {
 				t.Errorf("token %q is not of the form", m.Token)
 			}
-			if m.Kind != c.kind || m.State != "ACTIVE" || m.Label != "my "+c.kind {
+			if m.Kind.String() != c.kind || m.State.String() != "ACTIVE" || m.Label != "my "+c.kind {
 				t.Errorf("answer %+v", m)
 			}
 			if d := m.ExpiresAt.Sub(before); d < 23*time.Hour || d > 25*time.Hour {
@@ -120,7 +120,7 @@ func TestAnAdminMintsEveryKind(t *testing.T) {
 			if m.Line != wantLine {
 				t.Errorf("line %q, want %q", m.Line, wantLine)
 			}
-			var listed *api.TokenView
+			var listed *apigen.OnboardingToken
 			for _, v := range h.list(t, h.admin, "") {
 				if v.ID == m.ID {
 					listed = &v
@@ -228,7 +228,7 @@ func TestATargetQitsSystemDoesNotKnowIsABadRequest(t *testing.T) {
 		t.Errorf("a refused mint stored %v", got)
 	}
 	entries := h.audit(t, "")
-	if len(entries) != 1 || entries[0].Outcome != "REFUSED" || deref(entries[0].Reason) != "bad-request" || entries[0].TokenID != nil {
+	if len(entries) != 1 || entries[0].Outcome.String() != "REFUSED" || deref(entries[0].Reason) != "bad-request" || entries[0].TokenID != nil {
 		t.Errorf("audit %+v", entries)
 	}
 }
@@ -241,7 +241,7 @@ func TestQitsSystemOutOfReachIsAnUpstreamFailure(t *testing.T) {
 		t.Fatalf("answered %d %v", status, bad)
 	}
 	entries := h.audit(t, "")
-	if len(entries) != 1 || entries[0].Outcome != "FAILED" || deref(entries[0].Reason) != "upstream" {
+	if len(entries) != 1 || entries[0].Outcome.String() != "FAILED" || deref(entries[0].Reason) != "upstream" {
 		t.Errorf("audit %+v", entries)
 	}
 }
@@ -287,10 +287,10 @@ func TestTheListFilters(t *testing.T) {
 	h.Exec(t, "UPDATE ob_token SET revoked_at = now(), revoked_by = 'x' WHERE id = '0193b6e2-0000-7000-8000-000000000003'")
 	h.Exec(t, "UPDATE ob_token SET redeemed_at = now() WHERE id = '0193b6e2-0000-7000-8000-000000000004'")
 
-	ids := func(views []api.TokenView) string {
+	ids := func(views []apigen.OnboardingToken) string {
 		var out []string
 		for _, v := range views {
-			out = append(out, v.ID[len(v.ID)-1:]+":"+v.State)
+			out = append(out, v.ID[len(v.ID)-1:]+":"+v.State.String())
 		}
 		return strings.Join(out, ",")
 	}
@@ -323,9 +323,9 @@ func TestRevokeOnlyAnActiveToken(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("revoke answered %d: %s", status, raw)
 	}
-	var v api.TokenView
+	var v apigen.OnboardingToken
 	_ = json.Unmarshal(raw, &v)
-	if v.ID != m.ID || v.State != "REVOKED" || v.RevokedAt == nil {
+	if v.ID != m.ID || v.State.String() != "REVOKED" || v.RevokedAt == nil {
 		t.Errorf("revoked %+v", v)
 	}
 	status, raw = h.Do(t, h.admin, http.MethodDelete, "/onboarding/api/tokens/"+m.ID, nil)
@@ -358,7 +358,7 @@ func TestRevokeOnlyAnActiveToken(t *testing.T) {
 	}
 	for i, w := range want {
 		e := entries[i]
-		if e.Operation != w.op || e.Outcome != w.outcome || deref(e.Reason) != w.reason || e.Actor != w.actor ||
+		if e.Operation.String() != w.op || e.Outcome.String() != w.outcome || deref(e.Reason) != w.reason || e.Actor != w.actor ||
 			deref(e.Kind) != "DEVICE" || deref(e.TokenID) != m.ID || len(deref(e.TokenHint)) != 12 {
 			t.Errorf("audit row %d is %+v, want %+v", i, e, w)
 		}

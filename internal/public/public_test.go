@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/testkit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/tokens"
@@ -143,7 +144,7 @@ func noTokenIn(t *testing.T, env *testkit.Env, secrets ...string) {
 
 func TestADeviceTokenBuysATunnel(t *testing.T) {
 	env := testkit.Start(t)
-	secret, id := mint(t, env, tokens.MintRequest{Kind: tokens.Device, OwnerUserID: "alice"})
+	secret, id := mint(t, env, tokens.MintRequest{Kind: apigen.KindDevice, OwnerUserID: "alice"})
 
 	a := redeem(t, env, map[string]string{"token": secret, "publicKey": pubKey, "name": "pixel-8"})
 	if a.status != http.StatusCreated {
@@ -210,23 +211,24 @@ func TestADeviceTokenBuysATunnel(t *testing.T) {
 
 func TestTheClientDecidesTheManagementOfADevicePeer(t *testing.T) {
 	for _, c := range []struct {
-		name, kind string
-		client     *string
-		want       string
+		name   string
+		kind   apigen.Kind
+		client *string
+		want   string
 	}{
-		{"qits-app on a DEVICE token is CLIENT", tokens.Device, ptr("qits-app"), "CLIENT"},
-		{"qits-cli on a DEVICE token is CLIENT", tokens.Device, ptr("qits-cli"), "CLIENT"},
-		{"no client is MANUAL", tokens.Device, nil, "MANUAL"},
-		{"an unknown client is MANUAL", tokens.Device, ptr("curl"), "MANUAL"},
-		{"qits-app on a PERSON token is ignored", tokens.Person, ptr("qits-app"), "MANUAL"},
-		{"qits-app on a WORKSTATION token is ignored", tokens.Workstation, ptr("qits-app"), "MANUAL"},
-		{"qits-cli on a WORKSTATION token is CLIENT", tokens.Workstation, ptr("qits-cli"), "CLIENT"},
-		{"no client on a WORKSTATION token is MANUAL", tokens.Workstation, nil, "MANUAL"},
+		{"qits-app on a DEVICE token is CLIENT", apigen.KindDevice, ptr("qits-app"), "CLIENT"},
+		{"qits-cli on a DEVICE token is CLIENT", apigen.KindDevice, ptr("qits-cli"), "CLIENT"},
+		{"no client is MANUAL", apigen.KindDevice, nil, "MANUAL"},
+		{"an unknown client is MANUAL", apigen.KindDevice, ptr("curl"), "MANUAL"},
+		{"qits-app on a PERSON token is ignored", apigen.KindPerson, ptr("qits-app"), "MANUAL"},
+		{"qits-app on a WORKSTATION token is ignored", apigen.KindWorkstation, ptr("qits-app"), "MANUAL"},
+		{"qits-cli on a WORKSTATION token is CLIENT", apigen.KindWorkstation, ptr("qits-cli"), "CLIENT"},
+		{"no client on a WORKSTATION token is MANUAL", apigen.KindWorkstation, nil, "MANUAL"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := testkit.Start(t)
 			req := tokens.MintRequest{Kind: c.kind, OwnerUserID: "alice"}
-			if c.kind == tokens.Person {
+			if c.kind == apigen.KindPerson {
 				req.OwnerUserID = ""
 			}
 			secret, _ := mint(t, env, req)
@@ -257,7 +259,7 @@ func ptr(s string) *string { return &s }
 
 func TestAPersonTokenGetsARegisterToken(t *testing.T) {
 	env := testkit.Start(t)
-	secret, id := mint(t, env, tokens.MintRequest{Kind: tokens.Person})
+	secret, id := mint(t, env, tokens.MintRequest{Kind: apigen.KindPerson})
 
 	a := redeem(t, env, map[string]string{"token": secret, "publicKey": pubKey, "name": "laptop"})
 	if a.status != http.StatusCreated {
@@ -284,7 +286,7 @@ func TestAPersonTokenGetsARegisterToken(t *testing.T) {
 func TestATargetTokenJoinsItsNode(t *testing.T) {
 	env := testkit.Start(t)
 	env.System.Add(targetID, "lab")
-	secret, id := mint(t, env, tokens.MintRequest{Kind: tokens.Target, TargetID: targetID})
+	secret, id := mint(t, env, tokens.MintRequest{Kind: apigen.KindTarget, TargetID: targetID})
 
 	a := redeem(t, env, map[string]string{"token": secret, "publicKey": pubKey})
 	if a.status != http.StatusCreated {
@@ -309,13 +311,13 @@ func TestATargetTokenJoinsItsNode(t *testing.T) {
 
 func TestEveryRefusedTokenGetsTheOneAnswer(t *testing.T) {
 	env := testkit.Start(t)
-	used, usedID := mint(t, env, tokens.MintRequest{Kind: tokens.Device, OwnerUserID: "alice"})
+	used, usedID := mint(t, env, tokens.MintRequest{Kind: apigen.KindDevice, OwnerUserID: "alice"})
 	if a := redeem(t, env, map[string]string{"token": used, "publicKey": pubKey, "name": "one"}); a.status != http.StatusCreated {
 		t.Fatalf("first redeem %d %s", a.status, a.raw)
 	}
-	expired, expiredID := mint(t, env, tokens.MintRequest{Kind: tokens.Device, OwnerUserID: "alice"})
+	expired, expiredID := mint(t, env, tokens.MintRequest{Kind: apigen.KindDevice, OwnerUserID: "alice"})
 	env.Exec(t, "UPDATE ob_token SET expires_at = now() - interval '1 minute' WHERE id = $1", expiredID)
-	revoked, revokedID := mint(t, env, tokens.MintRequest{Kind: tokens.Workstation, OwnerUserID: "alice"})
+	revoked, revokedID := mint(t, env, tokens.MintRequest{Kind: apigen.KindWorkstation, OwnerUserID: "alice"})
 	if _, _, err := env.Tokens.Revoke(context.Background(), admin, revokedID); err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +355,7 @@ func TestEveryRefusedTokenGetsTheOneAnswer(t *testing.T) {
 
 func TestABadRequestConsumesNothing(t *testing.T) {
 	env := testkit.Start(t)
-	secret, id := mint(t, env, tokens.MintRequest{Kind: tokens.Device, OwnerUserID: "alice"})
+	secret, id := mint(t, env, tokens.MintRequest{Kind: apigen.KindDevice, OwnerUserID: "alice"})
 	jsonCT := map[string]string{"Content-Type": "application/json"}
 	body := func(v any) []byte { b, _ := json.Marshal(v); return b }
 
@@ -407,7 +409,7 @@ func TestOtherMethodsOnTheRedeemAre405(t *testing.T) {
 
 func TestATakenNameIs409AndKeepsTheToken(t *testing.T) {
 	env := testkit.Start(t)
-	secret, id := mint(t, env, tokens.MintRequest{Kind: tokens.Device, OwnerUserID: "alice"})
+	secret, id := mint(t, env, tokens.MintRequest{Kind: apigen.KindDevice, OwnerUserID: "alice"})
 	env.NetworkAccess.Mode(testkit.NATaken)
 	a := redeem(t, env, map[string]string{"token": secret, "publicKey": pubKey, "name": "pixel-8"})
 	if a.status != http.StatusConflict || strings.TrimSpace(string(a.raw)) != `{"error":"name-taken"}` {
@@ -428,7 +430,7 @@ func TestATakenNameIs409AndKeepsTheToken(t *testing.T) {
 func TestATakenKeyOnAJoinIs409(t *testing.T) {
 	env := testkit.Start(t)
 	env.System.Add(targetID, "lab")
-	secret, _ := mint(t, env, tokens.MintRequest{Kind: tokens.Target, TargetID: targetID})
+	secret, _ := mint(t, env, tokens.MintRequest{Kind: apigen.KindTarget, TargetID: targetID})
 	env.NetworkAccess.Mode(testkit.NATaken)
 	if a := redeem(t, env, map[string]string{"token": secret, "publicKey": pubKey}); a.status != http.StatusConflict {
 		t.Errorf("%d %s", a.status, a.raw)
@@ -438,16 +440,16 @@ func TestATakenKeyOnAJoinIs409(t *testing.T) {
 func TestNoEdgeOrNoPeerIs503AndKeepsTheToken(t *testing.T) {
 	for _, c := range []struct {
 		name, mode, reason string
-		kind               string
+		kind               apigen.Kind
 	}{
-		{"no edge on an enrollment", testkit.NANoEdge, "no-edge", tokens.Device},
-		{"no edge on a join", testkit.NANoEdge, "no-edge", tokens.Target},
-		{"network-access failing", testkit.NADown, "upstream", tokens.Workstation},
+		{"no edge on an enrollment", testkit.NANoEdge, "no-edge", apigen.KindDevice},
+		{"no edge on a join", testkit.NANoEdge, "no-edge", apigen.KindTarget},
+		{"network-access failing", testkit.NADown, "upstream", apigen.KindWorkstation},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := testkit.Start(t)
 			req := tokens.MintRequest{Kind: c.kind, OwnerUserID: "alice"}
-			if c.kind == tokens.Target {
+			if c.kind == apigen.KindTarget {
 				env.System.Add(targetID, "lab")
 				req = tokens.MintRequest{Kind: c.kind, TargetID: targetID}
 			}
@@ -471,7 +473,7 @@ func TestNoEdgeOrNoPeerIs503AndKeepsTheToken(t *testing.T) {
 func TestAFailureAfterTheEnrollmentRevokesThePeer(t *testing.T) {
 	t.Run("qits-idp cannot mint the register token", func(t *testing.T) {
 		env := testkit.Start(t)
-		secret, id := mint(t, env, tokens.MintRequest{Kind: tokens.Person})
+		secret, id := mint(t, env, tokens.MintRequest{Kind: apigen.KindPerson})
 		env.Idp.RegisterTokenDown(true)
 		a := redeem(t, env, map[string]string{"token": secret, "publicKey": pubKey, "name": "laptop"})
 		if a.status != http.StatusServiceUnavailable {
@@ -500,7 +502,7 @@ func TestAFailureAfterTheEnrollmentRevokesThePeer(t *testing.T) {
 	})
 	t.Run("the token cannot be marked redeemed", func(t *testing.T) {
 		env := testkit.Start(t)
-		secret, id := mint(t, env, tokens.MintRequest{Kind: tokens.Device, OwnerUserID: "alice"})
+		secret, id := mint(t, env, tokens.MintRequest{Kind: apigen.KindDevice, OwnerUserID: "alice"})
 		env.Exec(t, `CREATE FUNCTION refuse_redeem() RETURNS trigger LANGUAGE plpgsql AS $$
 			BEGIN RAISE EXCEPTION 'the disk is full'; END $$`)
 		env.Exec(t, `CREATE TRIGGER refuse_redeem BEFORE UPDATE ON ob_token FOR EACH ROW EXECUTE FUNCTION refuse_redeem()`)
@@ -519,7 +521,7 @@ func TestAFailureAfterTheEnrollmentRevokesThePeer(t *testing.T) {
 
 func TestParallelRedeemsHaveOneWinner(t *testing.T) {
 	env := testkit.Start(t)
-	secret, _ := mint(t, env, tokens.MintRequest{Kind: tokens.Device, OwnerUserID: "alice"})
+	secret, _ := mint(t, env, tokens.MintRequest{Kind: apigen.KindDevice, OwnerUserID: "alice"})
 	release := env.NetworkAccess.Hold()
 	defer release()
 

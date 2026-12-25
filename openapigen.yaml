@@ -11,3 +11,10 @@ exceptions:
     reason: the 405 of every method but POST and OPTIONS, where the public side answers any other route 404
   - route: /onboarding/{$}
     reason: the 404 of every method but GET, which keeps the redirect of the bare prefix the same for all methods
+# The fields that name something by a technical id and have no readable one beside them. openapigen
+# ids counts them as excepted, and refuses one that is no finding any more.
+technicalIds:
+  - field: OnboardingToken.targetId
+    reason: goes with the old network (qits-4989), so no readable name is added any more (qits-4902)
+  - field: RedeemNext.targetId
+    reason: the runner registers and fetches its tunnel by it; goes with the old network (qits-4989, qits-4902)

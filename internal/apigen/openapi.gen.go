@@ -136,14 +136,17 @@ type MintedToken struct {
 	Label     string  `json:"label"`
 	State     State   `json:"state"`
 	ExpiresAt Instant `json:"expiresAt"`
-	// The token, answered here only: qits_onb_<p|d|w|t>_ and 43 base64url characters
+	// The token, answered here only: qits_onb_<p|d|w|t>_, the download key (qk1., 135
+	// characters), ~ and 43 base64url characters
 	Token string `json:"token"`
-	// <public base>/#t=<token>: the page, the token in the fragment
+	// <public base>/?k=<key>#t=<token>: the page, the token's download key in the query, the
+	// token in the fragment
 	PageURL string `json:"pageUrl"`
 	// <public base>/redeem
 	RedeemURL string `json:"redeemUrl"`
-	// The ready-made command: for a TARGET `curl -fsSL <base> | sudo env
-	// QITS_ONBOARDING_TOKEN=<token> sh`, else `curl -fsSL <base> | sh`
+	// The ready-made command, sending the token's download key: for a TARGET `curl -fsSL -H
+	// 'Qits-Key: <key>' <base> | sudo env QITS_ONBOARDING_TOKEN='<token>' sh`, else `curl -fsSL
+	// -H 'Qits-Key: <key>' <base> | sh`
 	Line string `json:"line"`
 }
 
@@ -287,7 +290,8 @@ type AuditEntryList struct {
 
 // RedeemRequest is the document's schema.
 type RedeemRequest struct {
-	// The whole onboarding token, qits_onb_<k>_<43 base64url characters>
+	// The whole onboarding token, qits_onb_<k>_<key>~<43 base64url characters>, or one of the old
+	// shape qits_onb_<k>_<43 base64url characters>
 	Token string `json:"token"`
 	// The device's WireGuard public key: 44 characters of base64 over 32 bytes. The private key
 	// never leaves the device

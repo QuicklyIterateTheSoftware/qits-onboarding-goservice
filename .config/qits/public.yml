@@ -11,9 +11,14 @@
 #
 # issuer (qits-5197): the service signs download keys, carried in every token it mints
 # (qits_onb_<k>_<key>~<secret>), and sends qits-public its ended keys and its public key over the
-# claim's session (main.go startPublicClaim, publicclaim Options.Issuer). The claim's access stays
-# open (absent) in this step.
+# claim's session (main.go startPublicClaim, publicclaim Options.Issuer).
+#
+# access: key (qits-5197): qits-public lets a request into /onboarding only with a live download key,
+# as the Qits-Key header, the basic-auth password or ?k=. The script, the page and every client
+# send the key of the token they hold; the page is opened as /onboarding/?k=<key>#t=<token> and
+# loads nothing more (its scripts are inlined).
 version: 1
 issuer: true
 claims:
   - prefix: /onboarding
+    access: key

@@ -12,6 +12,8 @@ var entityDocs = entitydocs.Options{
 	Tables: map[string]entitydocs.Marking{
 		"ob_token": entitydocs.Domain("listTokens", "mintToken", "revokeToken", "redeemToken"),
 		"ob_audit": entitydocs.Domain("listAudit"),
+		"ob_signing_key": entitydocs.Technical("the signing key of the download keys (qits-5197): " +
+			"made once, read by the service only, never in an answer"),
 	},
 }
 

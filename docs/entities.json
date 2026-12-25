@@ -22,6 +22,16 @@
       ]
     },
     {
+      "entity": "qits.wohlben.eu/qits-onboarding-goservice/internal/store.ObSigningKey",
+      "table": "ob_signing_key",
+      "marking": "technical",
+      "reason": "the signing key of the download keys (qits-5197): made once, read by the service only, never in an answer",
+      "projectionOf": null,
+      "knownGap": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
       "entity": "qits.wohlben.eu/qits-onboarding-goservice/internal/store.ObToken",
       "table": "ob_token",
       "marking": "domain",

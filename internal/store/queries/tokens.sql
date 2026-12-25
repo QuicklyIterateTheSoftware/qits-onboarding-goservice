@@ -1,6 +1,7 @@
 -- name: InsertToken :one
-INSERT INTO ob_token (id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at)
-VALUES (@id, @kind, @token_hash, @label, sqlc.narg('owner_user_id'), sqlc.narg('target_id'), @minted_by, @minted_at, @expires_at)
+INSERT INTO ob_token (id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, key_id)
+VALUES (@id, @kind, @token_hash, @label, sqlc.narg('owner_user_id'), sqlc.narg('target_id'), @minted_by, @minted_at, @expires_at,
+        sqlc.narg('key_id'))
 RETURNING *;
 
 -- name: GetToken :one
@@ -57,3 +58,23 @@ LIMIT @max_rows;
 UPDATE ob_token SET adopted_at = @now::timestamptz, adopted_user_id = sqlc.narg('adopted_user_id')
 WHERE id = @id AND adopted_at IS NULL
 RETURNING *;
+
+-- name: ListEndedKeys :many
+-- The ended download keys whose expiry is still ahead at @now: every revoked
+-- token's, and every token's redeemed at or before @redeemed_before (the redeem
+-- ends its key 15 minutes later). Old-shape tokens carry no key.
+SELECT key_id::text AS key_id, expires_at FROM ob_token
+WHERE key_id IS NOT NULL
+  AND expires_at > @now::timestamptz
+  AND (revoked_at IS NOT NULL OR redeemed_at <= @redeemed_before::timestamptz)
+ORDER BY expires_at, id;
+
+-- name: ListKeysRedeemedBetween :many
+-- The download keys of tokens redeemed in (@after, @upto] whose expiry is still
+-- ahead at @now: what one tick of the ender ends.
+SELECT key_id::text AS key_id, expires_at FROM ob_token
+WHERE key_id IS NOT NULL
+  AND expires_at > @now::timestamptz
+  AND redeemed_at > @after::timestamptz
+  AND redeemed_at <= @upto::timestamptz
+ORDER BY redeemed_at, id;

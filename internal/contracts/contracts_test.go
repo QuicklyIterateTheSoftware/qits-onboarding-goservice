@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pact-foundation/pact-go/v2/models"
 	"github.com/pact-foundation/pact-go/v2/provider"
@@ -39,8 +40,15 @@ func TestMain(m *testing.M) {
 	testkit.Main(m)
 }
 
+// mintedAt is the clock of the tokens the contracts mint: a token carries its
+// download key, signed over its expiry, so a fixed clock (and the harness's
+// fixed signing key) make the token the same every run. The masters freeze the
+// instants anyway.
+var mintedAt = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
 func start(t *testing.T) (*testkit.Env, *providerStates, func(*http.Request)) {
 	env := testkit.Start(t)
+	env.Tokens.Now = func() time.Time { return mintedAt }
 	bearer := env.Idp.Mint(t, operator, "qits:admin", "qits:system")
 	prepare := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+bearer) }
 	return env, &providerStates{t: t, env: env}, prepare

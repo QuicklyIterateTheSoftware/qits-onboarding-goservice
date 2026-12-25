@@ -4,11 +4,14 @@
 // /onboarding/api, and redeemed for a tunnel on qits-public under
 // /onboarding (the page, the one-line script, the redeem and the node
 // helper), a redeemed PERSON token's peer handed to the user who registered
-// with it (internal/adopt), every call audited in ob_audit.
+// with it (internal/adopt), every call audited in ob_audit. Every token
+// carries a download key the service signs (internal/downloadkeys), and the
+// service tells qits-public its public key and the keys that ended.
 package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -34,6 +37,7 @@ import (
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/config"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/downloadkeys"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/ingress"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/public"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
@@ -97,6 +101,18 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	}
 
 	queries := store.New(pool)
+	// The signing key of the download keys: the stored one, made by the first
+	// task that found none. It goes nowhere but into the service.
+	signingKey, err := downloadkeys.Load(ctx, pool, nil, time.Now())
+	if err != nil {
+		return err
+	}
+	issuer := &publicclaim.Issuer{
+		PublicKeys: []ed25519.PublicKey{signingKey.Public()},
+		Ended: func(ctx context.Context) ([]publicclaim.Ended, error) {
+			return downloadkeys.Ended(ctx, queries, time.Now())
+		},
+	}
 	recorder := &audit.Recorder{Queries: queries, Log: log}
 	networkAccess := clients.NewNetworkAccess(cfg.NetworkAccessURL, tokenSource)
 	idp := clients.NewIdp(cfg.IdpURL, tokenSource)
@@ -108,7 +124,18 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Pool:      pool,
 		Tunnels:   networkAccess,
 		Registers: idp,
+		Key:       signingKey,
+		EndKey:    issuer.End,
 	}
+
+	// A redeemed token's key ends 15 minutes after the redeem; every task
+	// looks every 30 s, and an id ended twice is ended once at the entry.
+	ender := &downloadkeys.Ender{Queries: queries, End: issuer.End, Log: log}
+	ender.Start()
+	enderCtx, stopEnder := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() { defer close(ended); ender.Run(enderCtx) }()
+	defer func() { stopEnder(); <-ended }()
 
 	// The PERSON hand-over: every 60 s, on one replica at a time, a redeemed
 	// PERSON token's peer goes to the user who registered with its register
@@ -177,7 +204,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	// server and never in its way. It releases and drains when ctx ends, or
 	// when the server fails, before run returns.
 	claimCtx, stopClaim := context.WithCancel(ctx)
-	claimed := startPublicClaim(claimCtx, cfg, creds, publicHandler, log)
+	claimed := startPublicClaim(claimCtx, cfg, creds, publicHandler, issuer, log)
 	err = tlsserve.Serve(ctx, handler, opts)
 	stopClaim()
 	awaitPublicClaim(claimed, publicClaimWait, log)
@@ -194,8 +221,11 @@ var publicClaimWait = 25 * time.Second
 // switch on (QITS_PUBLIC_CLAIM_ENABLED, default true), a public address
 // (QITS_DOMAIN) and the service's own client; else it returns nil. Its
 // failure only logs: the private side serves without it. The channel closes
-// when the claim has released and drained.
-func startPublicClaim(ctx context.Context, cfg config.Config, creds *auth.ClientCredentials, h http.Handler, log *slog.Logger) <-chan struct{} {
+// when the claim has released and drained. The service is an issuer of
+// download keys there: after its claim, each session sends the ended backlog,
+// then the public key (.config/qits/public.yml `issuer: true`).
+func startPublicClaim(ctx context.Context, cfg config.Config, creds *auth.ClientCredentials, h http.Handler,
+	issuer *publicclaim.Issuer, log *slog.Logger) <-chan struct{} {
 	if !cfg.PublicClaim {
 		log.Info("the public claim is off (QITS_PUBLIC_CLAIM_ENABLED=false)")
 		return nil
@@ -217,6 +247,7 @@ func startPublicClaim(ctx context.Context, cfg config.Config, creds *auth.Client
 			Prefixes: []string{public.Prefix},
 			Handler:  h,
 			Workload: workload,
+			Issuer:   issuer,
 			Log:      log,
 		})
 		if err != nil {

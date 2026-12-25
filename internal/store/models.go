@@ -23,6 +23,12 @@ type ObAudit struct {
 	Detail    *string
 }
 
+type ObSigningKey struct {
+	ID        int16
+	Seed      []byte
+	CreatedAt time.Time
+}
+
 type ObToken struct {
 	ID              string
 	Kind            string
@@ -41,4 +47,5 @@ type ObToken struct {
 	AdoptedAt       *time.Time
 	RevokedAt       *time.Time
 	RevokedBy       *string
+	KeyID           *string
 }

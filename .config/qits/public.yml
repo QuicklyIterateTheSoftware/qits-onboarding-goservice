@@ -8,6 +8,12 @@
 # (the one-line script, or 308 to the page for a browser), GET /onboarding/ (the redeem page),
 # POST and OPTIONS /onboarding/redeem, GET /onboarding/qits-node-tunnel. Everything else under
 # the prefix is 404, /onboarding/api and /onboarding/q above all. No cookies.
+#
+# issuer (qits-5197): the service signs download keys, carried in every token it mints
+# (qits_onb_<k>_<key>~<secret>), and sends qits-public its ended keys and its public key over the
+# claim's session (main.go startPublicClaim, publicclaim Options.Issuer). The claim's access stays
+# open (absent) in this step.
 version: 1
+issuer: true
 claims:
   - prefix: /onboarding

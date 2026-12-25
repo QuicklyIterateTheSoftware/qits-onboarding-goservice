@@ -11,7 +11,7 @@ import (
 )
 
 const getToken = `-- name: GetToken :one
-SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by FROM ob_token WHERE id = $1
+SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by, key_id FROM ob_token WHERE id = $1
 `
 
 func (q *Queries) GetToken(ctx context.Context, id string) (ObToken, error) {
@@ -35,14 +35,16 @@ func (q *Queries) GetToken(ctx context.Context, id string) (ObToken, error) {
 		&i.AdoptedAt,
 		&i.RevokedAt,
 		&i.RevokedBy,
+		&i.KeyID,
 	)
 	return i, err
 }
 
 const insertToken = `-- name: InsertToken :one
-INSERT INTO ob_token (id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by
+INSERT INTO ob_token (id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, key_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+        $10)
+RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by, key_id
 `
 
 type InsertTokenParams struct {
@@ -55,6 +57,7 @@ type InsertTokenParams struct {
 	MintedBy    string
 	MintedAt    time.Time
 	ExpiresAt   time.Time
+	KeyID       *string
 }
 
 func (q *Queries) InsertToken(ctx context.Context, arg InsertTokenParams) (ObToken, error) {
@@ -68,6 +71,7 @@ func (q *Queries) InsertToken(ctx context.Context, arg InsertTokenParams) (ObTok
 		arg.MintedBy,
 		arg.MintedAt,
 		arg.ExpiresAt,
+		arg.KeyID,
 	)
 	var i ObToken
 	err := row.Scan(
@@ -88,12 +92,13 @@ func (q *Queries) InsertToken(ctx context.Context, arg InsertTokenParams) (ObTok
 		&i.AdoptedAt,
 		&i.RevokedAt,
 		&i.RevokedBy,
+		&i.KeyID,
 	)
 	return i, err
 }
 
 const listAdoptable = `-- name: ListAdoptable :many
-SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by FROM ob_token
+SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by, key_id FROM ob_token
 WHERE kind = 'PERSON'
   AND redeemed_at IS NOT NULL
   AND adopted_at IS NULL
@@ -140,6 +145,7 @@ func (q *Queries) ListAdoptable(ctx context.Context, arg ListAdoptableParams) ([
 			&i.AdoptedAt,
 			&i.RevokedAt,
 			&i.RevokedBy,
+			&i.KeyID,
 		); err != nil {
 			return nil, err
 		}
@@ -151,8 +157,91 @@ func (q *Queries) ListAdoptable(ctx context.Context, arg ListAdoptableParams) ([
 	return items, nil
 }
 
+const listEndedKeys = `-- name: ListEndedKeys :many
+SELECT key_id::text AS key_id, expires_at FROM ob_token
+WHERE key_id IS NOT NULL
+  AND expires_at > $1::timestamptz
+  AND (revoked_at IS NOT NULL OR redeemed_at <= $2::timestamptz)
+ORDER BY expires_at, id
+`
+
+type ListEndedKeysParams struct {
+	Now            time.Time
+	RedeemedBefore time.Time
+}
+
+type ListEndedKeysRow struct {
+	KeyID     string
+	ExpiresAt time.Time
+}
+
+// The ended download keys whose expiry is still ahead at @now: every revoked
+// token's, and every token's redeemed at or before @redeemed_before (the redeem
+// ends its key 15 minutes later). Old-shape tokens carry no key.
+func (q *Queries) ListEndedKeys(ctx context.Context, arg ListEndedKeysParams) ([]ListEndedKeysRow, error) {
+	rows, err := q.db.Query(ctx, listEndedKeys, arg.Now, arg.RedeemedBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEndedKeysRow
+	for rows.Next() {
+		var i ListEndedKeysRow
+		if err := rows.Scan(&i.KeyID, &i.ExpiresAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKeysRedeemedBetween = `-- name: ListKeysRedeemedBetween :many
+SELECT key_id::text AS key_id, expires_at FROM ob_token
+WHERE key_id IS NOT NULL
+  AND expires_at > $1::timestamptz
+  AND redeemed_at > $2::timestamptz
+  AND redeemed_at <= $3::timestamptz
+ORDER BY redeemed_at, id
+`
+
+type ListKeysRedeemedBetweenParams struct {
+	Now   time.Time
+	After time.Time
+	Upto  time.Time
+}
+
+type ListKeysRedeemedBetweenRow struct {
+	KeyID     string
+	ExpiresAt time.Time
+}
+
+// The download keys of tokens redeemed in (@after, @upto] whose expiry is still
+// ahead at @now: what one tick of the ender ends.
+func (q *Queries) ListKeysRedeemedBetween(ctx context.Context, arg ListKeysRedeemedBetweenParams) ([]ListKeysRedeemedBetweenRow, error) {
+	rows, err := q.db.Query(ctx, listKeysRedeemedBetween, arg.Now, arg.After, arg.Upto)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListKeysRedeemedBetweenRow
+	for rows.Next() {
+		var i ListKeysRedeemedBetweenRow
+		if err := rows.Scan(&i.KeyID, &i.ExpiresAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTokens = `-- name: ListTokens :many
-SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by FROM ob_token
+SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by, key_id FROM ob_token
 WHERE ($1::text IS NULL OR kind = $1::text)
   AND ($2::text IS NULL OR $2::text = CASE
         WHEN revoked_at IS NOT NULL THEN 'REVOKED'
@@ -203,6 +292,7 @@ func (q *Queries) ListTokens(ctx context.Context, arg ListTokensParams) ([]ObTok
 			&i.AdoptedAt,
 			&i.RevokedAt,
 			&i.RevokedBy,
+			&i.KeyID,
 		); err != nil {
 			return nil, err
 		}
@@ -215,7 +305,7 @@ func (q *Queries) ListTokens(ctx context.Context, arg ListTokensParams) ([]ObTok
 }
 
 const lockTokenByHash = `-- name: LockTokenByHash :one
-SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by FROM ob_token WHERE token_hash = $1 FOR UPDATE
+SELECT id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by, key_id FROM ob_token WHERE token_hash = $1 FOR UPDATE
 `
 
 // The redeem's first step: the token row, locked until the transaction ends, so a
@@ -241,6 +331,7 @@ func (q *Queries) LockTokenByHash(ctx context.Context, tokenHash []byte) (ObToke
 		&i.AdoptedAt,
 		&i.RevokedAt,
 		&i.RevokedBy,
+		&i.KeyID,
 	)
 	return i, err
 }
@@ -248,7 +339,7 @@ func (q *Queries) LockTokenByHash(ctx context.Context, tokenHash []byte) (ObToke
 const markAdopted = `-- name: MarkAdopted :one
 UPDATE ob_token SET adopted_at = $1::timestamptz, adopted_user_id = $2
 WHERE id = $3 AND adopted_at IS NULL
-RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by
+RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by, key_id
 `
 
 type MarkAdoptedParams struct {
@@ -280,6 +371,7 @@ func (q *Queries) MarkAdopted(ctx context.Context, arg MarkAdoptedParams) (ObTok
 		&i.AdoptedAt,
 		&i.RevokedAt,
 		&i.RevokedBy,
+		&i.KeyID,
 	)
 	return i, err
 }
@@ -288,7 +380,7 @@ const markRedeemed = `-- name: MarkRedeemed :one
 UPDATE ob_token SET redeemed_at = $1::timestamptz, peer_id = $2, peer_name = $3,
                     register_token_id = $4
 WHERE id = $5 AND redeemed_at IS NULL AND revoked_at IS NULL
-RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by
+RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by, key_id
 `
 
 type MarkRedeemedParams struct {
@@ -327,6 +419,7 @@ func (q *Queries) MarkRedeemed(ctx context.Context, arg MarkRedeemedParams) (ObT
 		&i.AdoptedAt,
 		&i.RevokedAt,
 		&i.RevokedBy,
+		&i.KeyID,
 	)
 	return i, err
 }
@@ -334,7 +427,7 @@ func (q *Queries) MarkRedeemed(ctx context.Context, arg MarkRedeemedParams) (ObT
 const revokeActiveToken = `-- name: RevokeActiveToken :one
 UPDATE ob_token SET revoked_at = $1::timestamptz, revoked_by = $2
 WHERE id = $3 AND revoked_at IS NULL AND redeemed_at IS NULL AND expires_at > $1::timestamptz
-RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by
+RETURNING id, kind, token_hash, label, owner_user_id, target_id, minted_by, minted_at, expires_at, redeemed_at, peer_id, peer_name, register_token_id, adopted_user_id, adopted_at, revoked_at, revoked_by, key_id
 `
 
 type RevokeActiveTokenParams struct {
@@ -365,6 +458,7 @@ func (q *Queries) RevokeActiveToken(ctx context.Context, arg RevokeActiveTokenPa
 		&i.AdoptedAt,
 		&i.RevokedAt,
 		&i.RevokedBy,
+		&i.KeyID,
 	)
 	return i, err
 }

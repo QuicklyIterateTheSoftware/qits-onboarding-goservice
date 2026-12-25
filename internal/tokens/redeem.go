@@ -24,9 +24,10 @@ const PublicActor = "public"
 const DefaultNodeName = "node"
 
 var (
-	// tokenForm is the whole token: the prefix, the kind letter and 43
-	// characters of unpadded base64url (32 bytes).
-	tokenForm = regexp.MustCompile(`^qits_onb_[pdwt]_[A-Za-z0-9_-]{43}$`)
+	// tokenForm is the whole token: the prefix, the kind letter, then the
+	// download key, a ~ and the secret, 43 characters of unpadded base64url
+	// (32 bytes); or, the old shape, the secret alone.
+	tokenForm = regexp.MustCompile(`^qits_onb_[pdwt]_(qk1\.[A-Za-z0-9_-]{11}\.[A-Za-z0-9_-]{32}\.[A-Za-z0-9_-]{86}~)?[A-Za-z0-9_-]{43}$`)
 	// nameForm is network-access's peer name rule: a DNS label.
 	nameForm = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )

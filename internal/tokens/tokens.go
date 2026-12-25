@@ -1,10 +1,14 @@
 // Package tokens is qits-onboarding's domain: one-time onboarding tokens,
 // minted for a PERSON, a DEVICE, a WORKSTATION or a TARGET, listed and revoked.
 //
-// A token is qits_onb_<k>_ followed by base64url(32 random bytes), unpadded:
-// 54 characters, <k> the kind letter (p, d, w, t). Only its sha256 is stored;
-// the string is answered once, by the mint, and never logged. A token's state
-// is derived from its row, never stored.
+// A token is qits_onb_<k>_<key>~<secret> (qits-5197): <k> the kind letter (p,
+// d, w, t), <key> a download key (qits-integrations-golib downloadkey, 135
+// characters) that ends with the token, <secret> base64url(32 random bytes),
+// unpadded: 190 characters. A token of the old shape, qits_onb_<k>_<secret>
+// (54 characters), is minted no more and redeemed until it expires. Only its
+// sha256 is stored, with the key's id; the string is answered once, by the
+// mint, and never logged. A token's state is derived from its row, never
+// stored.
 package tokens
 
 import (
@@ -22,11 +26,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-integrations-golib/auth"
+	"qits.wohlben.eu/qits-integrations-golib/downloadkey"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/config"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/downloadkeys"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
 )
 
@@ -65,17 +71,44 @@ func Hash(token string) []byte {
 	return sum[:]
 }
 
-// New is a fresh token of kind, its 32 bytes read from random.
-func New(kind apigen.Kind, random io.Reader) (string, error) {
+// KeySeparator ends a token's download key; the secret follows it.
+const KeySeparator = "~"
+
+// New is a fresh token of kind that expires at expiry: its secret's 32 bytes,
+// then its key id's 16, read from random, the key signed with key. keyID is the
+// key id as an ended line names it (downloadkey.IDText).
+func New(kind apigen.Kind, random io.Reader, key *downloadkeys.Key, expiry time.Time) (token, keyID string, err error) {
 	letter := Letter(kind)
 	if letter == "" {
-		return "", fmt.Errorf("no kind %q", kind)
+		return "", "", fmt.Errorf("no kind %q", kind)
 	}
-	var b [32]byte
-	if _, err := io.ReadFull(random, b[:]); err != nil {
-		return "", fmt.Errorf("no random bytes for a token: %w", err)
+	if key == nil {
+		return "", "", errors.New("no signing key for the token's download key")
 	}
-	return Prefix + letter + "_" + base64.RawURLEncoding.EncodeToString(b[:]), nil
+	var secret [32]byte
+	if _, err := io.ReadFull(random, secret[:]); err != nil {
+		return "", "", fmt.Errorf("no random bytes for a token: %w", err)
+	}
+	var id [16]byte
+	if _, err := io.ReadFull(random, id[:]); err != nil {
+		return "", "", fmt.Errorf("no random bytes for a key id: %w", err)
+	}
+	dk := key.Issue(id, expiry)
+	return Prefix + letter + "_" + dk + KeySeparator + base64.RawURLEncoding.EncodeToString(secret[:]), downloadkey.IDText(id), nil
+}
+
+// KeyOf is the download key the token carries: everything between
+// qits_onb_<k>_ and the ~. "" for a token of the old shape, or a string that is
+// no token.
+func KeyOf(token string) string {
+	if len(token) < len(Prefix)+2 || !strings.HasPrefix(token, Prefix) {
+		return ""
+	}
+	key, ok := downloadkey.FromToken(token, token[:len(Prefix)+2])
+	if !ok {
+		return ""
+	}
+	return key
 }
 
 // BadRequest is a mint that breaks a rule; Detail says which.
@@ -132,6 +165,11 @@ type Service struct {
 	Registers RegisterTokens
 	// Random is where token bytes come from; crypto/rand when nil.
 	Random io.Reader
+	// Key signs every token's download key; a mint without it fails.
+	Key *downloadkeys.Key
+	// EndKey tells the entries a token's key ended, at once on a revoke
+	// (publicclaim.Issuer.End); nil tells nobody.
+	EndKey func(id string, until time.Time)
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 }
@@ -260,11 +298,11 @@ func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Mi
 		target = &tid
 	}
 
-	secret, err := New(req.Kind, s.random())
+	now := s.now()
+	secret, keyID, err := New(req.Kind, s.random(), s.Key, now.Add(ttl))
 	if err != nil {
 		return nil, err
 	}
-	now := s.now()
 	row, err := s.Queries.InsertToken(ctx, store.InsertTokenParams{
 		ID:          ids.New().String(),
 		Kind:        req.Kind.String(),
@@ -275,6 +313,7 @@ func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Mi
 		MintedBy:    caller.Subject,
 		MintedAt:    now,
 		ExpiresAt:   now.Add(ttl),
+		KeyID:       &keyID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("the token could not be stored: %w", err)
@@ -285,20 +324,41 @@ func (s *Service) mint(ctx context.Context, caller Caller, req MintRequest) (*Mi
 		Kind:      req.Kind,
 		State:     StateOf(row, now),
 		Secret:    secret,
-		PageURL:   base + "/#t=" + secret,
+		PageURL:   PageURL(base, secret),
 		RedeemURL: base + "/redeem",
 		Line:      Line(base, req.Kind, secret),
 	}, nil
 }
 
+// PageURL is the page that redeems token: <base>/?k=<key>#t=<token>. The
+// key, in the query, gets the page past the public entry; the token, in the
+// fragment, never reaches a server. A token of the old shape has no key:
+// <base>/#t=<token>.
+func PageURL(base, token string) string {
+	if key := KeyOf(token); key != "" {
+		return base + "/?k=" + key + "#t=" + token
+	}
+	return base + "/#t=" + token
+}
+
 // Line is the ready-made command a mint answers: for a TARGET the root line
 // that carries the token in the environment, for the others the plain one
-// that asks for it.
+// that asks for it. The script's download sends the token's key (Qits-Key);
+// the line still ends in `| sh`, where qits-landing puts the token's
+// environment for the others. A token of the old shape sends no key.
 func Line(base string, kind apigen.Kind, token string) string {
-	if kind == apigen.KindTarget {
-		return "curl -fsSL " + base + " | sudo env QITS_ONBOARDING_TOKEN=" + token + " sh"
+	key := KeyOf(token)
+	if key == "" {
+		if kind == apigen.KindTarget {
+			return "curl -fsSL " + base + " | sudo env QITS_ONBOARDING_TOKEN=" + token + " sh"
+		}
+		return "curl -fsSL " + base + " | sh"
 	}
-	return "curl -fsSL " + base + " | sh"
+	fetch := "curl -fsSL -H 'Qits-Key: " + key + "' " + base
+	if kind == apigen.KindTarget {
+		return fetch + " | sudo env QITS_ONBOARDING_TOKEN='" + token + "' sh"
+	}
+	return fetch + " | sh"
 }
 
 // ListFilter narrows List; empty fields do not filter.
@@ -338,6 +398,10 @@ func (s *Service) Revoke(ctx context.Context, caller Caller, id string) (store.O
 		entry.Outcome, entry.Detail = apigen.AuditEntryOutcomeFailed, err.Error()
 	}
 	s.Audit.Record(ctx, entry)
+	if err == nil && row.KeyID != nil && s.EndKey != nil {
+		// A revoked token's key ends at once.
+		s.EndKey(*row.KeyID, row.ExpiresAt)
+	}
 	return row, now, err
 }
 

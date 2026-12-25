@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"qits.wohlben.eu/qits-integrations-golib/downloadkey"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/testkit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/tokens"
@@ -68,7 +69,23 @@ func (s *providerStates) toRedeem(kind apigen.Kind, mode string) map[string]any 
 		s.t.Fatalf("mint the state's token: %v", err)
 	}
 	s.env.NetworkAccess.Mode(mode)
-	out := map[string]any{"token": m.Secret}
+	token := m.Secret
+	if named, ok := s.params["token"].(string); ok && named != "" && named != token {
+		// A consumer's pact names its token, one of the shape it was recorded
+		// with (the old qits_onb_<k>_<secret> before qits-5197, still
+		// redeemed): the state's token is that one, with the minted row's fields.
+		var keyID *string
+		if p, err := downloadkey.Parse(tokens.KeyOf(named)); err == nil {
+			id := downloadkey.IDText(p.ID)
+			keyID = &id
+		}
+		if _, err := s.env.Pool.Exec(context.Background(), "UPDATE ob_token SET token_hash = $1, key_id = $2 WHERE id = $3",
+			tokens.Hash(named), keyID, m.Token.ID); err != nil {
+			s.t.Fatalf("name the state's token: %v", err)
+		}
+		token = named
+	}
+	out := map[string]any{"token": token}
 	if kind == apigen.KindTarget {
 		out["targetId"] = knownTarget
 	}

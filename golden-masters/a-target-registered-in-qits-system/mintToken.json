@@ -4,8 +4,8 @@
   "label": "lab",
   "state": "ACTIVE",
   "expiresAt": "2026-01-01T00:00:00Z",
-  "token": "qits_onb_t_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
-  "pageUrl": "https://public.qits.example.test/onboarding/#t=qits_onb_t_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "token": "qits_onb_t_qk1.N9SmIXoRhTA.ICEiIyQlJicoKSorLC0uLwAAAABpVwqA.z7N-XkQ83kZMYfXvAJk332muHrSlpeazBCSTiXUW_Nzc2oXiUSityydAbOEoi4KlElUYRgph8c9jSmyxNxyhDw~AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "pageUrl": "https://public.qits.example.test/onboarding/?k=qk1.N9SmIXoRhTA.ICEiIyQlJicoKSorLC0uLwAAAABpVwqA.z7N-XkQ83kZMYfXvAJk332muHrSlpeazBCSTiXUW_Nzc2oXiUSityydAbOEoi4KlElUYRgph8c9jSmyxNxyhDw#t=qits_onb_t_qk1.N9SmIXoRhTA.ICEiIyQlJicoKSorLC0uLwAAAABpVwqA.z7N-XkQ83kZMYfXvAJk332muHrSlpeazBCSTiXUW_Nzc2oXiUSityydAbOEoi4KlElUYRgph8c9jSmyxNxyhDw~AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
   "redeemUrl": "https://public.qits.example.test/onboarding/redeem",
-  "line": "curl -fsSL https://public.qits.example.test/onboarding | sudo env QITS_ONBOARDING_TOKEN=qits_onb_t_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8 sh"
+  "line": "curl -fsSL -H 'Qits-Key: qk1.N9SmIXoRhTA.ICEiIyQlJicoKSorLC0uLwAAAABpVwqA.z7N-XkQ83kZMYfXvAJk332muHrSlpeazBCSTiXUW_Nzc2oXiUSityydAbOEoi4KlElUYRgph8c9jSmyxNxyhDw' https://public.qits.example.test/onboarding | sudo env QITS_ONBOARDING_TOKEN='qits_onb_t_qk1.N9SmIXoRhTA.ICEiIyQlJicoKSorLC0uLwAAAABpVwqA.z7N-XkQ83kZMYfXvAJk332muHrSlpeazBCSTiXUW_Nzc2oXiUSityydAbOEoi4KlElUYRgph8c9jSmyxNxyhDw~AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8' sh"
 }

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"regexp"
@@ -8,16 +9,21 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-integrations-golib/downloadkey"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/downloadkeys"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/testkit"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/tokens"
 )
 
 func TestMain(m *testing.M) { testkit.Main(m) }
 
 const targetID = "0193b6e2-1111-7000-8000-000000000001"
 
-var tokenForm = regexp.MustCompile(`^qits_onb_[pdwt]_[A-Za-z0-9_-]{43}$`)
+// tokenForm is a token as minted since qits-5197: the kind letter, the download
+// key (135 characters), ~ and the secret.
+var tokenForm = regexp.MustCompile(`^qits_onb_[pdwt]_qk1\.[A-Za-z0-9_-]{11}\.[A-Za-z0-9_-]{32}\.[A-Za-z0-9_-]{86}~[A-Za-z0-9_-]{43}$`)
 
 type mintAnswer = apigen.MintedToken
 
@@ -101,21 +107,23 @@ func TestAnAdminMintsEveryKind(t *testing.T) {
 			if status != http.StatusCreated {
 				t.Fatalf("answered %d %v", status, bad)
 			}
-			if !tokenForm.MatchString(m.Token) || len(m.Token) != 54 || !strings.HasPrefix(m.Token, "qits_onb_"+c.letter+"_") {
+			if !tokenForm.MatchString(m.Token) || len(m.Token) != 190 || !strings.HasPrefix(m.Token, "qits_onb_"+c.letter+"_") {
 				t.Errorf("token %q is not of the form", m.Token)
 			}
+			key := tokens.KeyOf(m.Token)
+			checkKey(t, h, m, key)
 			if m.Kind.String() != c.kind || m.State.String() != "ACTIVE" || m.Label != "my "+c.kind {
 				t.Errorf("answer %+v", m)
 			}
 			if d := m.ExpiresAt.Sub(before); d < 23*time.Hour || d > 25*time.Hour {
 				t.Errorf("the default lifetime is %s", d)
 			}
-			if m.PageURL != testkit.PublicBase+"/#t="+m.Token || m.RedeemURL != testkit.PublicBase+"/redeem" {
+			if m.PageURL != testkit.PublicBase+"/?k="+key+"#t="+m.Token || m.RedeemURL != testkit.PublicBase+"/redeem" {
 				t.Errorf("urls %q %q", m.PageURL, m.RedeemURL)
 			}
-			wantLine := "curl -fsSL " + testkit.PublicBase + " | sh"
+			wantLine := "curl -fsSL -H 'Qits-Key: " + key + "' " + testkit.PublicBase + " | sh"
 			if c.kind == "TARGET" {
-				wantLine = "curl -fsSL " + testkit.PublicBase + " | sudo env QITS_ONBOARDING_TOKEN=" + m.Token + " sh"
+				wantLine = "curl -fsSL -H 'Qits-Key: " + key + "' " + testkit.PublicBase + " | sudo env QITS_ONBOARDING_TOKEN='" + m.Token + "' sh"
 			}
 			if m.Line != wantLine {
 				t.Errorf("line %q, want %q", m.Line, wantLine)
@@ -328,11 +336,23 @@ func TestRevokeOnlyAnActiveToken(t *testing.T) {
 	if v.ID != m.ID || v.State.String() != "REVOKED" || v.RevokedAt == nil {
 		t.Errorf("revoked %+v", v)
 	}
+	// The revoked token's download key ends at once, until the token's expiry.
+	p, err := downloadkey.Parse(tokens.KeyOf(m.Token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd := testkit.Ended{ID: downloadkey.IDText(p.ID), Until: m.ExpiresAt}
+	if got := h.Ends.All(); len(got) != 1 || got[0].ID != wantEnd.ID || !got[0].Until.Equal(wantEnd.Until) {
+		t.Errorf("the revoke ended %+v, want %+v", got, wantEnd)
+	}
 	status, raw = h.Do(t, h.admin, http.MethodDelete, "/onboarding/api/tokens/"+m.ID, nil)
 	var bad map[string]string
 	_ = json.Unmarshal(raw, &bad)
 	if status != http.StatusConflict || bad["error"] != "not-active" {
 		t.Errorf("a second revoke answered %d %s", status, raw)
+	}
+	if got := h.Ends.All(); len(got) != 1 {
+		t.Errorf("a refused revoke ended a key: %+v", got)
 	}
 
 	now := time.Now().UTC()
@@ -431,4 +451,42 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// checkKey holds the minted token's download key to the format: it verifies
+// with the public half of the key the database stores, expires with the token,
+// and its key id is stored with the token.
+func checkKey(t *testing.T, h *harness, m mintAnswer, key string) {
+	t.Helper()
+	if key == "" || !strings.HasPrefix(m.Token, "qits_onb_"+tokens.Letter(m.Kind)+"_"+key+"~") {
+		t.Fatalf("the token carries no download key")
+	}
+	p, err := downloadkey.Parse(key)
+	if err != nil {
+		t.Fatalf("the key does not parse: %v", err)
+	}
+	seed, err := h.Queries.GetSigningKey(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := downloadkeys.NewKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Verify(stored.Public()) {
+		t.Error("the key does not verify with the stored public key")
+	}
+	if !p.Expiry.Equal(m.ExpiresAt.Truncate(time.Second)) {
+		t.Errorf("the key expires %s, the token %s", p.Expiry, m.ExpiresAt)
+	}
+	if !p.Live(m.ExpiresAt.Add(-time.Second)) || p.Live(m.ExpiresAt.Add(time.Second)) {
+		t.Errorf("the key lives past or not up to the token's expiry")
+	}
+	row, err := h.Queries.GetToken(context.Background(), m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.KeyID == nil || *row.KeyID != downloadkey.IDText(p.ID) {
+		t.Errorf("the token's key id is not stored with it")
+	}
 }

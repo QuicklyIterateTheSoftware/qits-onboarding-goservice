@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -35,6 +36,7 @@ import (
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/audit"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/clients"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/config"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/downloadkeys"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/public"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/store"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/tokens"
@@ -288,6 +290,10 @@ type Env struct {
 	NetworkAccess *NetworkAccess
 	Helper        *StaticHelper
 	Random        *Counter
+	// Key is the database's signing key, made from SigningSeed; Ends records
+	// every key the service ended at once (a revoke).
+	Key  *downloadkeys.Key
+	Ends *Ends
 	// URL is the private API, PublicURL the public side (what qits-public
 	// reaches), ContractURL both, as the golden masters replay them.
 	URL         string
@@ -301,13 +307,54 @@ type Env struct {
 	recorder *audit.Recorder
 }
 
+// SigningSeed is the seed of the harness database's signing key: fixed, so
+// that the tokens, and the golden masters that record them, are the same every
+// run. It must never show in a golden master or a pact (a test holds that).
+var SigningSeed = func() []byte {
+	sum := sha256.Sum256([]byte("qits-onboarding testkit signing key"))
+	return sum[:]
+}()
+
+// Ends records the keys ended, as publicclaim.Issuer.End is told them.
+type Ends struct {
+	mu   sync.Mutex
+	ends []Ended
+}
+
+// Ended is one key ended: its id and until when.
+type Ended struct {
+	ID    string
+	Until time.Time
+}
+
+// End records id until until.
+func (e *Ends) End(id string, until time.Time) {
+	e.mu.Lock()
+	e.ends = append(e.ends, Ended{ID: id, Until: until})
+	e.mu.Unlock()
+}
+
+// All are the keys ended so far.
+func (e *Ends) All() []Ended {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]Ended(nil), e.ends...)
+}
+
+// Reset forgets them.
+func (e *Ends) Reset() { e.mu.Lock(); e.ends = nil; e.mu.Unlock() }
+
 // Start boots the service on a fresh database.
 func Start(t *testing.T) *Env {
 	t.Helper()
 	pool := OpenDB(t)
 	cfg := config.Defaults(Domain)
+	key, err := downloadkeys.Load(context.Background(), pool, bytes.NewReader(SigningSeed), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	env := &Env{Pool: pool, Queries: store.New(pool), Idp: NewIdp(t), System: NewSystem(t),
-		NetworkAccess: NewNetworkAccess(t), Helper: &StaticHelper{}, Random: &Counter{}}
+		NetworkAccess: NewNetworkAccess(t), Helper: &StaticHelper{}, Random: &Counter{}, Key: key, Ends: &Ends{}}
 	cfg.SystemURL = env.System.URL
 	cfg.IdpURL = env.Idp.URL
 	cfg.NetworkAccessURL = env.NetworkAccess.URL
@@ -317,6 +364,7 @@ func Start(t *testing.T) *Env {
 	env.log, env.recorder = log, recorder
 	bearer := staticToken(ServiceBearer)
 	env.Tokens = &tokens.Service{Queries: env.Queries, Audit: recorder, Config: cfg, Random: env.Random,
+		Key: key, EndKey: env.Ends.End,
 		Targets:   clients.NewSystem(cfg.SystemURL, bearer),
 		Pool:      pool,
 		Tunnels:   clients.NewNetworkAccess(cfg.NetworkAccessURL, bearer),
@@ -413,6 +461,7 @@ func (e *Env) Reset(t *testing.T) {
 	e.Idp.reset()
 	e.Helper.Set(nil)
 	e.Random.Reset()
+	e.Ends.Reset()
 }
 
 // Do sends method path with body (marshalled to JSON unless nil) as bearer

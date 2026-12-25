@@ -8,8 +8,11 @@ info:
   description: >-
     One-time onboarding tokens: minted for a PERSON, a DEVICE, a WORKSTATION or a
     TARGET, redeemed once on the public page for a tunnel. A token is
-    qits_onb_<k>_<base64url of 32 bytes>, k the kind letter (p, d, w, t); only its
-    sha256 is stored and it is answered once, by the mint. Every mint, revoke and
+    qits_onb_<k>_<key>~<base64url of 32 bytes>, k the kind letter (p, d, w, t) and key
+    the download key the public entry checks (qk1., 135 characters, ending with the
+    token); one minted before qits-5197 is qits_onb_<k>_<base64url of 32 bytes>, with no
+    key, and is redeemed until it expires. Only its sha256 is stored and it is answered
+    once, by the mint. Every mint, revoke and
     redeem is audited. The private API is /onboarding/api on onboarding.qits.<domain>;
     the public routes (tag Onboarding Public) are served on qits-public only, at
     https://public.qits.<domain>/onboarding, anonymously, and never on the private host.
@@ -83,16 +86,16 @@ components:
           $ref: "#/components/schemas/Instant"
         token:
           type: string
-          description: "The token, answered here only: qits_onb_<p|d|w|t>_ and 43 base64url characters"
+          description: "The token, answered here only: qits_onb_<p|d|w|t>_, the download key (qk1., 135 characters), ~ and 43 base64url characters"
         pageUrl:
           type: string
-          description: "<public base>/#t=<token>: the page, the token in the fragment"
+          description: "<public base>/?k=<key>#t=<token>: the page, the token's download key in the query, the token in the fragment"
         redeemUrl:
           type: string
           description: "<public base>/redeem"
         line:
           type: string
-          description: "The ready-made command: for a TARGET `curl -fsSL <base> | sudo env QITS_ONBOARDING_TOKEN=<token> sh`, else `curl -fsSL <base> | sh`"
+          description: "The ready-made command, sending the token's download key: for a TARGET `curl -fsSL -H 'Qits-Key: <key>' <base> | sudo env QITS_ONBOARDING_TOKEN='<token>' sh`, else `curl -fsSL -H 'Qits-Key: <key>' <base> | sh`"
     OnboardingToken:
       type: object
       description: A token as lists show it, never the token nor its hash
@@ -192,7 +195,7 @@ components:
       properties:
         token:
           type: string
-          description: "The whole onboarding token, qits_onb_<k>_<43 base64url characters>"
+          description: "The whole onboarding token, qits_onb_<k>_<key>~<43 base64url characters>, or one of the old shape qits_onb_<k>_<43 base64url characters>"
         publicKey:
           type: string
           description: "The device's WireGuard public key: 44 characters of base64 over 32 bytes. The private key never leaves the device"
@@ -589,7 +592,8 @@ paths:
       summary: The redeem's CORS preflight
       description: >-
         The page runs in qits-public's sandbox, an opaque origin, so its fetch carries Origin:
-        null. 204 with Access-Control-Allow-Origin *, -Methods POST, -Headers Content-Type and
+        null. 204 with Access-Control-Allow-Origin *, -Methods POST, -Headers Content-Type,
+        Qits-Key (the token's download key, which the public entry reads and removes) and
         -Max-Age 600; no credentials.
       operationId: redeemTokenPreflight
       x-qits-open: "On the internet. A browser sends no credentials with a preflight."

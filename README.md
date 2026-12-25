@@ -15,9 +15,11 @@ page or with the one-line script, for a WireGuard tunnel.
 
 ## Tokens
 
-A token is `qits_onb_<k>_` followed by base64url(32 random bytes), unpadded:
-54 characters. `<k>` is the kind letter, so the one-line script dispatches with
-no network call:
+A token is `qits_onb_<k>_<key>~<secret>`: `<key>` the token's download key
+(below), `<secret>` base64url(32 random bytes), unpadded; 190 characters. A
+token minted before qits-5197 is `qits_onb_<k>_<secret>` (54 characters) and is
+redeemed until it expires. `<k>` is the kind letter, so the one-line script
+dispatches with no network call:
 
 | Kind | Letter | Owner | What redeeming it does |
 |---|---|---|---|
@@ -58,11 +60,12 @@ Mint rules; each breach is 400 `{"error":"bad-request","detail":"…"}`:
 The answer carries what the person needs, built on `QITS_ONBOARDING_PUBLIC_BASE`
 (default `https://public.qits.<domain>/onboarding`):
 
-- `pageUrl`: `<base>/#t=<token>`. The token is in the fragment, so loading the
-  page does not send it.
+- `pageUrl`: `<base>/?k=<key>#t=<token>`. The token is in the fragment, so loading the
+  page does not send it; the key in the query gets the page past the public entry.
 - `redeemUrl`: `<base>/redeem`.
-- `line`: for a TARGET `curl -fsSL <base> | sudo env QITS_ONBOARDING_TOKEN=<token> sh`,
-  for the others `curl -fsSL <base> | sh`, which asks for the token on the terminal.
+- `line`: for a TARGET `curl -fsSL -H 'Qits-Key: <key>' <base> | sudo env QITS_ONBOARDING_TOKEN='<token>' sh`,
+  for the others `curl -fsSL -H 'Qits-Key: <key>' <base> | sh`, which asks for the token on the
+  terminal (qits-landing puts the token's environment before the last `sh`).
 
 For example, as an admin:
 
@@ -151,7 +154,7 @@ an argument or prints it. It dispatches on the kind letter:
 
 - `t` (as root, systemd): fetch `/onboarding/qits-node-tunnel` to
   `/usr/local/bin/qits-node-tunnel`, run `qits-node-tunnel redeem --url <base> --name <name>`
-  with the token in `QITS_ONBOARDING_TOKEN`, wait for qits-system over the tunnel,
+  with the token in `QITS_ONBOARDING_TOKEN` and its key in `QITS_ONBOARDING_KEY`, wait for qits-system over the tunnel,
   and with `QITS_SYSTEM_RUNNER_REGISTRATION_TOKEN` set run its install.
 - `w`, `d`, `p` (Linux): download the `qits` CLI from the public artifacts,
   check its sha256 against `latest.json`, install it to `~/.local/bin`, and run
@@ -176,6 +179,31 @@ an argument or prints it. It dispatches on the kind letter:
 (`GET /network-access/api/nodes/qits-node-tunnel`) at boot, then hourly, and kept
 in memory; a failed refresh keeps the last good copy. Readiness waits for the
 first fetch at most 30 s. No public request causes a fetch.
+
+## Download keys (qits-5197)
+
+qits-public is to answer a path that is not `access: open` only to a request with a
+valid download key (qits-integrations-golib `downloadkey`), checked offline before
+any service is asked. qits-onboarding is an issuer (`issuer: true` in
+`.config/qits/public.yml`):
+
+- **The signing key** is one Ed25519 key, made by the first task that finds none and
+  stored in `ob_signing_key` (insert-if-absent and read back in one transaction, so two
+  tasks starting at once sign with the same key); it survives a restart and a rollback,
+  and never reaches a log, an answer, a golden master or a pact.
+- **Every token carries a key**: `qits_onb_<k>_<key>~<secret>`, the key expiring with the
+  token, with a fresh key id stored in `ob_token.key_id`. The key alone joins nobody: the
+  redeem hashes the whole token, as before. The script, the page and the lines send it as
+  `Qits-Key` (the page also as `?k=`, on the redeem for its CORS preflight and on its APK
+  and CLI links); the programs the script runs get it as `QITS_ONBOARDING_KEY`.
+- **The entry learns it over the claim's session** (publicclaim `Options.Issuer`): after
+  the claim, the ended backlog (every revoked token's key, and every key redeemed at
+  least 15 minutes ago, while its expiry is ahead), then the public key.
+- **A key ends** at once on a revoke (`Issuer.End`), and 15 minutes after a redeem (desk
+  ruling 2026-12-25: the script and `qits onboarding` download after the redeem, and may
+  retry a half-finished join): every task looks every 30 s (`downloadkeys.Ender`) for
+  redeems that passed the 15 minutes since its last look; an end sent twice is harmless.
+- A token of the old shape has no key; its lines and page are as before.
 
 ## The PERSON hand-over
 
@@ -335,6 +363,7 @@ internal/ingress            the edge's gate, session gate and CORS (ingress: dir
 internal/store              sqlc on pgx/v5 (generated, committed) and its queries
 internal/testkit            embedded Postgres, fakes of qits-idp, qits-system and qits-network-access
 internal/contracts          openapi check, golden masters, pacts, call guard, entity docs
-migrations/                 V0001__onboarding.sql
+internal/downloadkeys       the signing key, the ended backlog and the 15-minute ender (qits-5197)
+migrations/                 V0001__onboarding.sql, V0002__download_keys.sql
 docs/                       openapi.yml, entities.json, database/
 ```

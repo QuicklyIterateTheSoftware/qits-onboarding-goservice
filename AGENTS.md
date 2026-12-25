@@ -25,8 +25,14 @@ Go service implementing `qits-onboarding` (epic qits-2749). Read README.md first
   one ADOPT audit row each; a transient failure is a WARN and the next pass retries,
   never an audit row. Its row selection is `ListAdoptable`: keep it and the README's
   list in step.
-- **The token form** `qits_onb_<p|d|w|t>_<base64url 32 bytes>` is read by the one-line
-  script and the CLI: changing it is a cross-repository change.
+- **The token form** `qits_onb_<p|d|w|t>_<key>~<base64url 32 bytes>` (qits-5197; the old
+  `qits_onb_<k>_<base64url 32 bytes>` is still redeemed) is read by the one-line script, the
+  page, the CLI, qits-node-tunnel, qits-landing and the Android app: changing it is a
+  cross-repository change.
+- **The signing key** (`ob_signing_key`, `internal/downloadkeys`) never leaves the service:
+  no log line, answer, golden master or pact (`TestTheSigningKeyIsInNoGoldenMasterNorPact`,
+  `TestTheKeyNeverPrintsItself`). A revoke ends its token's key at once (`EndKey`); a redeem
+  ends it 15 minutes later (`downloadkeys.Ender`); the session backlog is `downloadkeys.Ended`.
 - **Contracts**: `internal/contracts` holds `docs/openapi.yml` to the routes, replays
   `golden-masters/` (the CLI, qits-landing and qits-system build their pacts from them),
   writes this service's own pacts to `pacts/` and runs `contracts.Guard`: a new outbound

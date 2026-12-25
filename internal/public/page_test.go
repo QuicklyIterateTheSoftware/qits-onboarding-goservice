@@ -53,7 +53,7 @@ func TestThePageNeverSendsThePrivateKey(t *testing.T) {
 	}
 
 	// The fetch goes to the redeem, and its body is exactly {token, publicKey, name}.
-	call := regexp.MustCompile(`(?s)var body = (JSON\.stringify\(\{[^}]*\}\));\s*return fetch\("redeem", \{(.*?)\}\)`).FindStringSubmatch(script)
+	call := regexp.MustCompile(`(?s)var body = (JSON\.stringify\(\{[^}]*\}\));\s*return fetch\(withKey\("redeem", key\), \{(.*?)\}\)`).FindStringSubmatch(script)
 	if call == nil {
 		t.Fatal("the redeem's fetch is not where the test expects it; keep the body built right before it")
 	}
@@ -94,7 +94,7 @@ func TestThePageOffersTheConfigAsADownloadWithoutSendingIt(t *testing.T) {
 		t.Error("the page still says it allows no downloads")
 	}
 	// The one fetch is the redeem; the download handler makes no request.
-	if n := strings.Count(script, "fetch("); n != 1 || !strings.Contains(script, `fetch("redeem"`) {
+	if n := strings.Count(script, "fetch("); n != 1 || !strings.Contains(script, `fetch(withKey("redeem", key)`) {
 		t.Errorf("the page's fetches: %d, want the one to redeem", n)
 	}
 	h := regexp.MustCompile(`(?s)\$\("download-button"\)\.addEventListener.*?\n  \}\);`).FindString(script)
@@ -184,3 +184,36 @@ func waitFor(t *testing.T, ok func() bool) {
 type staticBearer string
 
 func (s staticBearer) Token(context.Context) (string, error) { return string(s), nil }
+
+// qits-5197: the page derives the download key from the token, sends it on the
+// redeem (Qits-Key, and ?k= for the preflight, which carries no header), puts
+// it on the APK and CLI links, and takes ?k= out of the address bar with #t=.
+func TestThePageCarriesTheTokensKey(t *testing.T) {
+	_, script := pageScript(t)
+	for _, want := range []string{
+		// the key is everything between qits_onb_<k>_ and the ~
+		`function keyOf(token) {`,
+		`/^qits_onb_[pdwt]_(qk1\.[A-Za-z0-9_-]{11}\.[A-Za-z0-9_-]{32}\.[A-Za-z0-9_-]{86})~[A-Za-z0-9_-]+$/`,
+		// the redeem
+		`if (key) { headers["Qits-Key"] = key; }`,
+		`fetch(withKey("redeem", key), {`,
+		`method: "POST", headers: headers, body: body,`,
+		// the links
+		`var apk = withKey(cfg.apk, key), cli = withKey(cfg.cli, key);`,
+		`$("apk-link").href = apk;`, `$("cli-link").href = cli;`,
+		`showLinks(keyOf($("token").value.trim()));`,
+		// the address bar: k and the fragment go
+		`!/^k(=|$)/.test(p)`,
+		`history.replaceState(null, "", location.pathname + (query ? "?" + query : ""));`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the page's script lacks %q", want)
+		}
+	}
+	// The address shown is the plain one, never with the key.
+	for _, banned := range []string{`textContent = apk`, `textContent = cli`} {
+		if strings.Contains(script, banned) {
+			t.Errorf("the page shows the key in an address: %q", banned)
+		}
+	}
+}

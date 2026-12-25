@@ -239,7 +239,7 @@ func (h *handler) GetNodeTunnel(w http.ResponseWriter, r *http.Request) {
 func (h *handler) RedeemTokenPreflight(context.Context, apigen.RedeemTokenPreflightCall) (apigen.RedeemTokenPreflightAnswer, error) {
 	return apigen.RedeemTokenPreflight204().
 		With("Access-Control-Allow-Methods", "POST").
-		With("Access-Control-Allow-Headers", "Content-Type").
+		With("Access-Control-Allow-Headers", "Content-Type, Qits-Key").
 		With("Access-Control-Max-Age", "600"), nil
 }
 

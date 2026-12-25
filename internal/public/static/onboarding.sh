@@ -1,8 +1,8 @@
 #!/bin/sh
 # qits onboarding: the one line.
 #
-#   curl -fsSL {{BASE}} | sh
-#   curl -fsSL {{BASE}} | sudo env QITS_ONBOARDING_TOKEN=<token> QITS_SYSTEM_RUNNER_...=... sh   # a node
+#   curl -fsSL -H 'Qits-Key: <key>' {{BASE}} | sh
+#   curl -fsSL -H 'Qits-Key: <key>' {{BASE}} | sudo env QITS_ONBOARDING_TOKEN='<token>' QITS_SYSTEM_RUNNER_...=... sh   # a node
 #
 # RENDERED by qits-onboarding (internal/public, qits-4239) with the platform's addresses; it carries
 # no secret. It redeems a one-time onboarding token for a WireGuard tunnel to the platform's private
@@ -19,6 +19,13 @@
 #
 # THE TOKEN: from QITS_ONBOARDING_TOKEN, else asked for on the terminal (/dev/tty, not echoed). It
 # is passed on in the environment only: never in a command line (ps), never printed.
+#
+# THE KEY (qits-5197): a token is qits_onb_<k>_<key>~<secret>, and <key> is the download key the public
+# host asks for. The script derives it from the token and sends it, as the Qits-Key header on curl's
+# stdin (never in its command line), on every request to the public host: the node helper and the
+# CLI with its latest.json. The programs it runs get it as QITS_ONBOARDING_KEY, for the redeem and
+# their own downloads. A token of the old shape, qits_onb_<k>_<secret>, has no key and sends none.
+# Every download comes before the redeem.
 #
 # Overrides: QITS_ONBOARDING_NAME (the device's name, default this host's short name),
 # QITS_INSTALL_DIR (default ~/.local/bin), QITS_COMPANION_IMAGE (an override: a companion image
@@ -64,7 +71,8 @@ read_token() {
   export QITS_ONBOARDING_TOKEN
 }
 
-# check_token refuses anything that is not of the token form, naming no part of it.
+# check_token refuses anything that is not of the token form, naming no part of it: 190 characters
+# with the key, qits_onb_<k>_qk1.<...>~<secret>, or 54 of the old shape, qits_onb_<k>_<secret>.
 check_token() {
   case "$QITS_ONBOARDING_TOKEN" in
     qits_onb_[pdwt]_*) ;;
@@ -72,9 +80,43 @@ check_token() {
     *) die "that is not an onboarding token: one starts with qits_onb_ (paste the whole token)." ;;
   esac
   case "$QITS_ONBOARDING_TOKEN" in
-    *[!A-Za-z0-9_-]*) die "that is not an onboarding token: it carries a character no token has." ;;
+    qits_onb_[pdwt]_qk1.*~*)
+      case "$QITS_ONBOARDING_TOKEN" in
+        *[!A-Za-z0-9_.~-]*) die "that is not an onboarding token: it carries a character no token has." ;;
+      esac
+      [ "${#QITS_ONBOARDING_TOKEN}" -eq 190 ] || die "that is not an onboarding token: one is 190 characters long."
+      ;;
+    *)
+      case "$QITS_ONBOARDING_TOKEN" in
+        *[!A-Za-z0-9_-]*) die "that is not an onboarding token: it carries a character no token has." ;;
+      esac
+      [ "${#QITS_ONBOARDING_TOKEN}" -eq 54 ] || die "that is not an onboarding token: one is 54 characters long."
+      ;;
   esac
-  [ "${#QITS_ONBOARDING_TOKEN}" -eq 54 ] || die "that is not an onboarding token: one is 54 characters long."
+}
+
+# derive_key sets KEY to the token's download key, everything between qits_onb_<k>_ and the ~, and
+# exports it as QITS_ONBOARDING_KEY for the programs this script runs; none for an old-shape token.
+derive_key() {
+  KEY=''
+  case "$QITS_ONBOARDING_TOKEN" in
+    qits_onb_[pdwt]_qk1.*~*)
+      KEY="${QITS_ONBOARDING_TOKEN#qits_onb_?_}"
+      KEY="${KEY%%~*}"
+      QITS_ONBOARDING_KEY="$KEY"
+      export QITS_ONBOARDING_KEY
+      ;;
+  esac
+}
+
+# fetch is curl for the public host, with the download limits, sending the key as Qits-Key. The
+# header goes on stdin, so the key is not in curl's command line.
+fetch() {
+  if [ -n "$KEY" ]; then
+    printf 'Qits-Key: %s\n' "$KEY" | curl -fsSL $DOWNLOAD_LIMITS -H @- "$@"
+  else
+    curl -fsSL $DOWNLOAD_LIMITS "$@"
+  fi
 }
 
 # host_name is this host's short name as a DNS label, or $1 when nothing is left of it.
@@ -104,7 +146,7 @@ node() {
 
   bin="${QITS_NODE_TUNNEL_BIN:-/usr/local/bin/qits-node-tunnel}"
   echo "Downloading qits-node-tunnel..."
-  if ! curl -fsSL $DOWNLOAD_LIMITS "$BASE/qits-node-tunnel" -o "$bin.new"; then
+  if ! fetch "$BASE/qits-node-tunnel" -o "$bin.new"; then
     rm -f "$bin.new"
     die "could not download qits-node-tunnel from $BASE/qits-node-tunnel; try again in a minute."
   fi
@@ -112,7 +154,8 @@ node() {
 
   name="${QITS_ONBOARDING_NAME:-$(host_name node)}"
   echo "Joining the private network as $name..."
-  # The token goes in the environment (QITS_ONBOARDING_TOKEN), never on the command line.
+  # The token goes in the environment (QITS_ONBOARDING_TOKEN), never on the command line, and so does
+  # its key (QITS_ONBOARDING_KEY), which the redeem sends as Qits-Key.
   if ! "$bin" redeem --url "$BASE" --name "$name"; then
     die "the node could not redeem its token. If it was refused (used, expired or revoked), paste a fresh line from $TARGETS_PAGE."
   fi
@@ -163,9 +206,9 @@ workstation() {
   trap 'rm -f "$tmp"' EXIT
 
   echo "Downloading the qits CLI..."
-  want="$(curl -fsSL $DOWNLOAD_LIMITS "$CLI_URL.json" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9A-Fa-f]\{64\}\)".*/\1/p' | head -n 1)" || true
+  want="$(fetch "$CLI_URL.json" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9A-Fa-f]\{64\}\)".*/\1/p' | head -n 1)" || true
   [ -n "$want" ] || die "could not read the qits CLI's sha256 from $CLI_URL.json; nothing was installed."
-  curl -fsSL $DOWNLOAD_LIMITS "$CLI_URL" -o "$tmp" || die "could not download the qits CLI from $CLI_URL; nothing was installed."
+  fetch "$CLI_URL" -o "$tmp" || die "could not download the qits CLI from $CLI_URL; nothing was installed."
   got="$(sha256_of "$tmp" | tr 'A-F' 'a-f')"
   want="$(printf '%s' "$want" | tr 'A-F' 'a-f')"
   if [ "$got" != "$want" ]; then
@@ -192,8 +235,9 @@ workstation() {
     echo "Docker is required: the network-access companion runs in it. Install and start Docker; qits checks it before the token is spent."
   fi
   echo "Joining the private network as $name..."
-  # The token goes in the environment (QITS_ONBOARDING_TOKEN), never on the command line; the CLI
-  # finds the redeem at this script's own base.
+  # The token goes in the environment (QITS_ONBOARDING_TOKEN), never on the command line, its key
+  # too (QITS_ONBOARDING_KEY: the redeem and the companion's download send it); the CLI finds the
+  # redeem at this script's own base.
   QITS_ONBOARDING_PUBLIC_BASE="$BASE"
   export QITS_ONBOARDING_PUBLIC_BASE
   status=0
@@ -222,6 +266,7 @@ workstation() {
 main() {
   read_token
   check_token
+  derive_key
   rest="${QITS_ONBOARDING_TOKEN#qits_onb_}"
   kind="${rest%%_*}"
   unset rest

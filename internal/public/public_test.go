@@ -576,7 +576,7 @@ func TestTheRedeemAnswersCORS(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "POST",
-		"Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "600", "Cache-Control": "no-store",
+		"Access-Control-Allow-Headers": "Content-Type, Qits-Key", "Access-Control-Max-Age": "600", "Cache-Control": "no-store",
 	} {
 		if got := a.header.Get(k); got != want {
 			t.Errorf("%s %q, want %q", k, got, want)
@@ -690,4 +690,60 @@ func TestTheNodeHelperIsServedFromMemory(t *testing.T) {
 	if len(env.NetworkAccess.Calls()) != 0 {
 		t.Errorf("a public request reached network-access")
 	}
+}
+
+// qits-5197: a token of the new shape, qits_onb_<k>_<key>~<secret>, redeems, and
+// so does one of the old shape, qits_onb_<k>_<secret>, minted before it, until
+// it expires. The redeem ends no key at once: the ender does, 15 minutes later.
+func TestBothTokenShapesRedeem(t *testing.T) {
+	env := testkit.Start(t)
+	keyed, keyedID := mint(t, env, tokens.MintRequest{Kind: apigen.KindDevice, OwnerUserID: "alice"})
+	if tokens.KeyOf(keyed) == "" || len(keyed) != 190 {
+		t.Fatalf("the mint's token is not of the new shape")
+	}
+	const old = "qits_onb_w_" + "MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8"
+	now := time.Now().UTC()
+	oldRow := env.Seed(t, store.InsertTokenParams{ID: "0193b6e2-2222-7000-8000-0000000000a1", Kind: "WORKSTATION",
+		TokenHash: tokens.Hash(old), Label: "old", OwnerUserID: ptr("alice"), MintedBy: "admin-user",
+		MintedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)})
+
+	for _, c := range []struct{ name, token, id, peer string }{
+		{"new", keyed, keyedID, "phone"}, {"old", old, oldRow.ID, "laptop"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := redeem(t, env, map[string]any{"token": c.token, "publicKey": pubKeyFor(c.peer), "name": c.peer})
+			if a.status != http.StatusCreated {
+				t.Fatalf("answered %d: %s", a.status, a.raw)
+			}
+			if r := row(t, env, c.id); r.RedeemedAt == nil {
+				t.Error("the token is not marked redeemed")
+			}
+			// Spent: a second redeem is refused.
+			if a := redeem(t, env, map[string]any{"token": c.token, "publicKey": otherKey, "name": c.peer + "-2"}); a.status != http.StatusForbidden {
+				t.Errorf("a second redeem answered %d", a.status)
+			}
+		})
+	}
+	if r := row(t, env, keyedID); r.KeyID == nil {
+		t.Error("the new token's key id is not stored")
+	}
+	if r := row(t, env, oldRow.ID); r.KeyID != nil {
+		t.Error("the old token has a key id")
+	}
+	if ended := env.Ends.All(); len(ended) != 0 {
+		t.Errorf("a redeem ended a key at once: %+v", ended)
+	}
+	// A token of the new shape whose secret is changed is unknown, the key alone
+	// buys nothing.
+	forged := keyed[:len(keyed)-1] + map[bool]string{true: "A", false: "B"}[keyed[len(keyed)-1] != 'A']
+	if a := redeem(t, env, map[string]any{"token": forged, "publicKey": otherKey, "name": "forged"}); a.status != http.StatusForbidden {
+		t.Errorf("a token with the right key and a wrong secret answered %d", a.status)
+	}
+}
+
+// pubKeyFor is a WireGuard public key per name, so two redeems do not collide.
+func pubKeyFor(name string) string {
+	b := make([]byte, 32)
+	copy(b, name)
+	return base64.StdEncoding.EncodeToString(b)
 }

@@ -15,6 +15,11 @@
   THE PRIVATE KEY NEVER LEAVES THIS PAGE. It is made here with WebCrypto, kept in one variable,
   written into the config shown below, and nowhere else: the redeem body is {token, publicKey, name}
   (internal/public's test reads this script and holds it to that), and nothing is stored.
+
+  THE DOWNLOAD KEY (qits-5197). A token is qits_onb_<k>_<key>~<secret>: the key, which the public
+  entry checks, is derived from the token here. It goes on the redeem (the Qits-Key header, and ?k=
+  for the preflight, which carries no header), and on the APK and CLI links (?k=). The page is
+  opened as <base>/?k=<key>#t=<token>; both come out of the address bar. The key alone joins nobody.
 -->
 <style>
 :root {
@@ -139,18 +144,38 @@ li { margin-bottom: 6px; }
   var cfg = JSON.parse(document.getElementById("cfg").textContent);
   function $(id) { return document.getElementById(id); }
 
-  // ---- the static links
-  $("apk-link").href = cfg.apk; $("apk-addr").textContent = cfg.apk;
-  $("cli-link").href = cfg.cli; $("cli-addr").textContent = cfg.cli;
-  $("line").textContent = "curl -fsSL " + cfg.base + " | sh";
+  // ---- the download key: everything between qits_onb_<k>_ and the ~ of a token; "" for a token of
+  // the old shape, which has none.
+  function keyOf(token) {
+    var m = /^qits_onb_[pdwt]_(qk1\.[A-Za-z0-9_-]{11}\.[A-Za-z0-9_-]{32}\.[A-Za-z0-9_-]{86})~[A-Za-z0-9_-]+$/.exec(token || "");
+    return m ? m[1] : "";
+  }
+  function withKey(address, key) {
+    return key ? address + (address.indexOf("?") < 0 ? "?" : "&") + "k=" + encodeURIComponent(key) : address;
+  }
+
+  // ---- the links, with the token's key once there is one
+  function showLinks(key) {
+    var apk = withKey(cfg.apk, key), cli = withKey(cfg.cli, key);
+    $("apk-link").href = apk; $("apk-addr").textContent = cfg.apk;
+    $("cli-link").href = cli; $("cli-addr").textContent = cfg.cli;
+    $("line").textContent = "curl -fsSL " + (key ? "-H 'Qits-Key: " + key + "' " : "") + cfg.base + " | sh";
+  }
 
   // ---- the token from the address: #t=<token>. The fragment never reaches a server; take it out
-  // of the address bar all the same, so it is not left in the history.
+  // of the address bar all the same, so it is not left in the history, and the key (?k=) with it.
   var fromHash = /(?:^#|&)t=([^&]+)/.exec(location.hash || "");
   if (fromHash) {
     $("token").value = decodeURIComponent(fromHash[1]);
-    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* sandboxed */ }
   }
+  var query = (location.search || "").replace(/^\?/, "").split("&").filter(function (p) {
+    return p !== "" && !/^k(=|$)/.test(p);
+  }).join("&");
+  if (fromHash || query !== (location.search || "").replace(/^\?/, "")) {
+    try { history.replaceState(null, "", location.pathname + (query ? "?" + query : "")); } catch (e) { /* sandboxed */ }
+  }
+  showLinks(keyOf($("token").value.trim()));
+  $("token").addEventListener("input", function () { showLinks(keyOf($("token").value.trim())); });
   if (/^qits_onb_t_/.test($("token").value)) { $("name").value = "node"; }
 
   // ---- keys: X25519 from WebCrypto, each half as wg prints it (base64 over 32 bytes). Ported from
@@ -284,10 +309,13 @@ li { margin-bottom: 6px; }
     }
     $("redeem-button").disabled = true;
     makeKeys().then(function (keys) {
-      // The ONE request this page makes. Its body is the token, the PUBLIC key and the name.
+      // The ONE request this page makes. Its body is the token, the PUBLIC key and the name; the
+      // token's download key goes in Qits-Key, and in ?k= for the preflight, which sends no header.
+      var key = keyOf(token), headers = { "Content-Type": "application/json" };
+      if (key) { headers["Qits-Key"] = key; }
       var body = JSON.stringify({ token: token, publicKey: keys.publicKey, name: name });
-      return fetch("redeem", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: body,
+      return fetch(withKey("redeem", key), {
+        method: "POST", headers: headers, body: body,
         credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer"
       }).then(function (res) {
         return res.json().catch(function () { return null; }).then(function (answer) {

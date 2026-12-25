@@ -10,6 +10,7 @@ package public_test
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -19,11 +20,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/apigen"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/downloadkeys"
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/public"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/testkit"
+	"qits.wohlben.eu/qits-onboarding-goservice/internal/tokens"
 )
 
 const (
@@ -35,12 +41,14 @@ const (
 	fakeHelperSrc = `#!/bin/sh
 echo "helper $*" >> "$STUB_LOG"
 [ -n "${QITS_ONBOARDING_TOKEN:-}" ] && echo "helper token-in-env" >> "$STUB_LOG"
+[ -n "${QITS_ONBOARDING_KEY:-}" ] && echo "helper key=$QITS_ONBOARDING_KEY" >> "$STUB_LOG"
 exit "${STUB_REDEEM_EXIT:-0}"
 `
 	fakeCLISrc = `#!/bin/sh
 [ "$1" = "--help" ] && exit 0
 echo "cli $*" >> "$STUB_LOG"
 [ -n "${QITS_ONBOARDING_TOKEN:-}" ] && echo "cli token-in-env" >> "$STUB_LOG"
+[ -n "${QITS_ONBOARDING_KEY:-}" ] && echo "cli key=$QITS_ONBOARDING_KEY" >> "$STUB_LOG"
 echo "cli base=${QITS_ONBOARDING_PUBLIC_BASE:-}" >> "$STUB_LOG"
 exit "${STUB_REDEEM_EXIT:-0}"
 `
@@ -56,6 +64,25 @@ type standIn struct {
 	installed []string
 	// ready answers the health check instead of the 200, when set.
 	ready http.HandlerFunc
+	// logTo, when set, is a file each request is written to as
+	// "GET <path> key=<the Qits-Key header>", in the stubs' log.
+	logTo string
+	mu    sync.Mutex
+}
+
+// seen writes r down in logTo, when set.
+func (s *standIn) seen(r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.logTo == "" {
+		return
+	}
+	f, err := os.OpenFile(s.logTo, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s key=%s\n", r.Method, r.URL.Path, r.Header.Get("Qits-Key"))
 }
 
 func newStandIn(t *testing.T, wrongSHA bool) *standIn {
@@ -90,7 +117,10 @@ func newStandIn(t *testing.T, wrongSHA bool) *standIn {
 		}
 		_, _ = w.Write([]byte(installSrc))
 	})
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.seen(r)
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	s.url = srv.URL
 	return s
@@ -178,7 +208,8 @@ func (r *run) stubLog(t *testing.T) string {
 
 func noSecretIn(t *testing.T, out string) {
 	t.Helper()
-	for _, s := range []string{tokenT, tokenW, tokenP, registration, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"} {
+	for _, s := range []string{tokenT, tokenW, tokenP, registration, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+		keyedToken(t, apigen.KindTarget), keyedToken(t, apigen.KindWorkstation), keyedToken(t, apigen.KindPerson)} {
 		if strings.Contains(out, s) {
 			t.Errorf("the output holds a secret:\n%s", out)
 		}
@@ -421,77 +452,189 @@ func TestTheScriptAsksForTheTokenOnATerminal(t *testing.T) {
 		t.Skip("no script(1) to give the script a pseudo-terminal")
 	}
 	for _, shell := range shells(t) {
-		t.Run(shell, func(t *testing.T) {
-			r := prepare(t, newStandIn(t, false), "1000", "Linux")
-			path := filepath.Join(r.dir, "onboarding.sh")
-			if err := os.WriteFile(path, []byte(r.script), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			// `curl | sh`: the script on stdin, so the token must come from the terminal.
-			cmd := exec.Command(scriptCmd, "-qec", shell+" < "+path, "/dev/null")
-			cmd.Env = r.env
-			cmd.Dir = r.dir
-			stdin, err := cmd.StdinPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			stdout, err := cmd.StdoutPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd.Stderr = cmd.Stdout
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			var out strings.Builder
-			prompted := make(chan struct{})
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				rd := bufio.NewReader(stdout)
-				buf := make([]byte, 256)
-				seen := false
-				for {
-					n, err := rd.Read(buf)
-					out.Write(buf[:n])
-					if !seen && strings.Contains(out.String(), "Onboarding token") {
-						seen = true
-						close(prompted)
-					}
-					if err != nil {
-						return
-					}
+		for _, typed := range []string{tokenW, keyedToken(t, apigen.KindWorkstation)} {
+			t.Run(shell+" "+map[bool]string{true: "keyed", false: "old"}[tokens.KeyOf(typed) != ""], func(t *testing.T) {
+				r := prepare(t, newStandIn(t, false), "1000", "Linux")
+				path := filepath.Join(r.dir, "onboarding.sh")
+				if err := os.WriteFile(path, []byte(r.script), 0o644); err != nil {
+					t.Fatal(err)
 				}
-			}()
-			select {
-			case <-prompted:
-			case <-time.After(10 * time.Second):
-				_ = cmd.Process.Kill()
+				// `curl | sh`: the script on stdin, so the token must come from the terminal.
+				cmd := exec.Command(scriptCmd, "-qec", shell+" < "+path, "/dev/null")
+				cmd.Env = r.env
+				cmd.Dir = r.dir
+				stdin, err := cmd.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				stdout, err := cmd.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd.Stderr = cmd.Stdout
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				var out strings.Builder
+				prompted := make(chan struct{})
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					rd := bufio.NewReader(stdout)
+					buf := make([]byte, 256)
+					seen := false
+					for {
+						n, err := rd.Read(buf)
+						out.Write(buf[:n])
+						if !seen && strings.Contains(out.String(), "Onboarding token") {
+							seen = true
+							close(prompted)
+						}
+						if err != nil {
+							return
+						}
+					}
+				}()
+				select {
+				case <-prompted:
+				case <-time.After(10 * time.Second):
+					_ = cmd.Process.Kill()
+					<-done
+					t.Fatalf("no prompt:\n%s", out.String())
+				}
+				time.Sleep(200 * time.Millisecond) // let the read start after the prompt
+				_, _ = stdin.Write([]byte(typed + "\n"))
+				waitErr := make(chan error, 1)
+				go func() { waitErr <- cmd.Wait() }()
+				select {
+				case err = <-waitErr:
+				case <-time.After(30 * time.Second):
+					_ = cmd.Process.Kill()
+					err = <-waitErr
+				}
 				<-done
-				t.Fatalf("no prompt:\n%s", out.String())
-			}
-			time.Sleep(200 * time.Millisecond) // let the read start after the prompt
-			_, _ = stdin.Write([]byte(tokenW + "\n"))
-			waitErr := make(chan error, 1)
-			go func() { waitErr <- cmd.Wait() }()
-			select {
-			case err = <-waitErr:
-			case <-time.After(30 * time.Second):
-				_ = cmd.Process.Kill()
-				err = <-waitErr
-			}
-			<-done
+				if err != nil {
+					t.Fatalf("%v\n%s", err, out.String())
+				}
+				if log := r.stubLog(t); !strings.Contains(log, "cli token-in-env") {
+					t.Errorf("the typed token did not reach the CLI: %s\n%s", log, out.String())
+				}
+				// The key is derived from the typed token, once it is known.
+				if key := tokens.KeyOf(typed); key != "" && !strings.Contains(r.stubLog(t), "cli key="+key+"\n") {
+					t.Errorf("the typed token's key did not reach the CLI: %s", r.stubLog(t))
+				}
+				// The token is shown as typed, once, by the terminal's echo; the script never prints it.
+				if n := strings.Count(out.String(), typed); n != 1 {
+					t.Errorf("the typed token shows %d times, want once (its echo):\n%s", n, out.String())
+				}
+				noSecretIn(t, strings.Replace(out.String(), typed, "<typed>", 1))
+			})
+		}
+	}
+}
+
+// keyedToken is a token of kind in the shape minted since qits-5197,
+// qits_onb_<k>_<key>~<secret>, signed with the harness's key: the secret is
+// the old test tokens' 32 bytes.
+func keyedToken(t *testing.T, kind apigen.Kind) string {
+	t.Helper()
+	k, err := downloadkeys.NewKey(testkit.SigningSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 48)
+	for i := range b {
+		b[i] = byte(i)
+	}
+	tok, _, err := tokens.New(kind, bytes.NewReader(b), k, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// qits-5197: with a token of the new shape the script sends its key as
+// Qits-Key on every request to the public host, downloads everything before
+// the redeem, and hands the key on to the programs it runs. qits-system, over
+// the tunnel, is no public host and gets no key.
+func TestTheScriptSendsTheTokensKeyAndDownloadsBeforeTheRedeem(t *testing.T) {
+	for _, shell := range shells(t) {
+		t.Run(shell+" node", func(t *testing.T) {
+			tok := keyedToken(t, apigen.KindTarget)
+			key := tokens.KeyOf(tok)
+			s := newStandIn(t, false)
+			r := prepare(t, s, "0", "Linux")
+			s.logTo = r.log
+			out, err := r.exec(t, shell, "QITS_ONBOARDING_TOKEN="+tok, "QITS_SYSTEM_RUNNER_ID=runner-1",
+				"QITS_SYSTEM_RUNNER_REGISTRATION_TOKEN="+registration)
 			if err != nil {
-				t.Fatalf("%v\n%s", err, out.String())
+				t.Fatalf("%v\n%s", err, out)
 			}
-			if log := r.stubLog(t); !strings.Contains(log, "cli token-in-env") {
-				t.Errorf("the typed token did not reach the CLI: %s\n%s", log, out.String())
+			want := "GET /onboarding/qits-node-tunnel key=" + key + "\n" +
+				"helper redeem --url " + s.url + "/onboarding --name test-host\nhelper token-in-env\nhelper key=" + key + "\n" +
+				"GET /system/q/health/ready key=\n" +
+				"GET /system/api/targets/install.sh key=\n" +
+				"install runner=runner-1\n"
+			if log := r.stubLog(t); log != want {
+				t.Errorf("the requests and stubs:\n%s\nwant:\n%s", log, want)
 			}
-			// The token is shown as typed, once, by the terminal's echo; the script never prints it.
-			if n := strings.Count(out.String(), tokenW); n != 1 {
-				t.Errorf("the typed token shows %d times, want once (its echo):\n%s", n, out.String())
+			noSecretIn(t, out)
+			if strings.Contains(out, key) {
+				t.Errorf("the script printed the key:\n%s", out)
 			}
-			noSecretIn(t, strings.Replace(out.String(), tokenW, "<typed>", 1))
 		})
+		t.Run(shell+" workstation", func(t *testing.T) {
+			tok := keyedToken(t, apigen.KindWorkstation)
+			key := tokens.KeyOf(tok)
+			s := newStandIn(t, false)
+			r := prepare(t, s, "1000", "Linux")
+			s.logTo = r.log
+			out, err := r.exec(t, shell, "QITS_ONBOARDING_TOKEN="+tok)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			want := "GET /artifacts/public/cli/qits/latest.json key=" + key + "\n" +
+				"GET /artifacts/public/cli/qits/latest key=" + key + "\n" +
+				"cli onboarding --name test-host\ncli token-in-env\ncli key=" + key + "\ncli base=" + s.url + "/onboarding\n"
+			if log := r.stubLog(t); log != want {
+				t.Errorf("the requests and stubs:\n%s\nwant:\n%s", log, want)
+			}
+			noSecretIn(t, out)
+			if strings.Contains(out, key) {
+				t.Errorf("the script printed the key:\n%s", out)
+			}
+		})
+	}
+}
+
+// An old-shape token sends no key and hands none on.
+func TestTheScriptSendsNoKeyForAnOldToken(t *testing.T) {
+	s := newStandIn(t, false)
+	r := prepare(t, s, "1000", "Linux")
+	s.logTo = r.log
+	out, err := r.exec(t, shells(t)[0], "QITS_ONBOARDING_TOKEN="+tokenW)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want := "GET /artifacts/public/cli/qits/latest.json key=\nGET /artifacts/public/cli/qits/latest key=\n" +
+		"cli onboarding --name test-host\ncli token-in-env\ncli base=" + s.url + "/onboarding\n"
+	if log := r.stubLog(t); log != want {
+		t.Errorf("the requests and stubs:\n%s\nwant:\n%s", log, want)
+	}
+}
+
+// A keyed token that is cut short or carries a stray character is refused,
+// naming no part of it.
+func TestTheScriptRefusesABrokenKeyedToken(t *testing.T) {
+	tok := keyedToken(t, apigen.KindWorkstation)
+	for _, bad := range []string{tok[:189], tok + "A", strings.Replace(tok, "~", "~$", 1)[:190], strings.Replace(tok, ".", "/", 1)} {
+		r := prepare(t, newStandIn(t, false), "1000", "Linux")
+		out, err := r.exec(t, shells(t)[0], "QITS_ONBOARDING_TOKEN="+bad)
+		if err == nil || !strings.Contains(out, "not an onboarding token") || strings.Contains(out, bad) {
+			t.Errorf("%v\n%s", err, out)
+		}
+		if r.stubLog(t) != "" {
+			t.Error("something ran")
+		}
 	}
 }

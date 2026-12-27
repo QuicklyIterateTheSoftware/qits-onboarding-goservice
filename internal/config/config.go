@@ -4,11 +4,14 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"qits.wohlben.eu/qits-integrations-golib/publicclaim"
 )
 
 // IngressConfig controls direct TLS, the credential gate and CORS
@@ -31,6 +34,8 @@ type Config struct {
 	PublicClaim bool
 	// PublicBase is the public page and one-line script, written into every
 	// mint answer: <base>/#t=<token>, <base>/redeem, curl -fsSL <base> | sh.
+	// Like CLIURL and APKURL it is on the public ingress when the deployer
+	// names it, else on qits-public.
 	PublicBase string
 	// DefaultTTL is a mint's lifetime when it names none; MaxTTL the longest
 	// it may name. MinTTL is fixed.
@@ -40,10 +45,11 @@ type Config struct {
 	NetworkAccessURL string
 	IdpURL           string
 	SystemURL        string
-	// The addresses the public side hands out, each derived from the domain:
-	// the sign-in (next.idp, and the base of next.register), the qits CLI and
-	// the Android app on qits-public, the system service a node reaches over
-	// its new tunnel and the page a target's line comes from.
+	// The addresses the public side hands out: the sign-in (next.idp, and the
+	// base of next.register), the qits CLI and the Android app on the public
+	// host, the system service a node reaches over its new tunnel and the page
+	// a target's line comes from. All but the CLI and the app are derived from
+	// the domain.
 	SignInURL      string
 	CLIURL         string
 	APKURL         string
@@ -69,17 +75,37 @@ func Defaults(domain string) Config {
 		MaxTTL:          168 * time.Hour,
 	}
 	if domain != "" {
-		c.PublicBase = "https://public.qits." + domain + "/onboarding"
+		c.publicLinks("https://public.qits." + domain)
 		c.NetworkAccessURL = "https://network-access.qits." + domain + "/network-access"
 		c.IdpURL = "https://idp.qits." + domain + "/idp"
 		c.SystemURL = "https://system.qits." + domain + "/system"
 		c.SignInURL = "https://idp.qits." + domain + "/idp"
-		c.CLIURL = "https://public.qits." + domain + "/artifacts/public/cli/qits/latest"
-		c.APKURL = "https://public.qits." + domain + "/artifacts/public/apk/qits-landing-kotlinapp/latest"
 		c.SystemPageURL = "https://system.qits." + domain + "/system"
 		c.TargetsPageURL = "https://landing.qits." + domain + "/system/targets"
 	}
 	return c
+}
+
+// publicLinks sets the addresses on the public host at origin.
+func (c *Config) publicLinks(origin string) {
+	c.PublicBase = origin + "/onboarding"
+	c.CLIURL = origin + "/artifacts/public/cli/qits/latest"
+	c.APKURL = origin + "/artifacts/public/apk/qits-landing-kotlinapp/latest"
+}
+
+// endpointOrigin is the service's public host on the public ingress, as the
+// deployer names it, or "" without both variables. Port 443 is left out, as
+// clients do, so the links stay the same when the ingress moves there.
+func endpointOrigin() string {
+	host := strings.TrimSpace(os.Getenv(publicclaim.EnvEndpointHost))
+	port := strings.TrimSpace(os.Getenv(publicclaim.EnvEndpointPort))
+	switch {
+	case host == "" || port == "":
+		return ""
+	case port == publicclaim.DefaultPort:
+		return "https://" + host
+	}
+	return "https://" + net.JoinHostPort(host, port)
 }
 
 // Load reads the configuration from the process environment.
@@ -92,6 +118,9 @@ func Load() (Config, error) {
 	c.Ingress.Gate = envBool("QITS_INGRESS_AUTH_ENABLED", c.Ingress.Gate)
 	c.Ingress.CORS = envBool("QITS_INGRESS_CORS_ENABLED", c.Ingress.CORS)
 	c.PublicClaim = envBool("QITS_PUBLIC_CLAIM_ENABLED", c.PublicClaim)
+	if origin := endpointOrigin(); origin != "" {
+		c.publicLinks(origin)
+	}
 	c.PublicBase = strings.TrimRight(envString("QITS_ONBOARDING_PUBLIC_BASE", c.PublicBase), "/")
 	c.NetworkAccessURL = strings.TrimRight(envString("QITS_NETWORK_ACCESS_URL", c.NetworkAccessURL), "/")
 	c.IdpURL = strings.TrimRight(envString("QITS_IDP_URL", c.IdpURL), "/")

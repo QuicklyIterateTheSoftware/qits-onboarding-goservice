@@ -60,11 +60,11 @@ var (
 
 // Links are the addresses the page and the script hand out.
 type Links struct {
-	// Base is the public base, https://public.qits.<domain>/onboarding.
+	// Base is the public base, <public origin>/onboarding (config.Config).
 	Base string
-	// CLI is the qits CLI on qits-public; CLI+".json" says its sha256.
+	// CLI is the qits CLI on the public host; CLI+".json" says its sha256.
 	CLI string
-	// APK is the qits app for Android on qits-public.
+	// APK is the qits app for Android on the public host.
 	APK string
 	// System is qits-system, reached by a node over its new tunnel.
 	System string

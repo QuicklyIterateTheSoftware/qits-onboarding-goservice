@@ -59,7 +59,8 @@ Mint rules; each breach is 400 `{"error":"bad-request","detail":"…"}`:
   reach a 502 `{"error":"upstream"}`. It takes no `ownerUserId`.
 
 The answer carries what the person needs, built on `QITS_ONBOARDING_PUBLIC_BASE`
-(default `https://public.qits.<domain>/onboarding`):
+(default: the public ingress when the deployer names it, else
+`https://public.qits.<domain>/onboarding`; [Configuration](#configuration)):
 
 - `pageUrl`: `<base>/?k=<key>#t=<token>`. The token is in the fragment, so loading the
   page does not send it; the key in the query gets the page past the public entry.
@@ -260,7 +261,7 @@ cannot be written is a WARN and does not change the answer.
 | `QITS_HTTP_ADDR` / `QITS_HTTPS_ADDR` | `:8080` / `:443` |
 | `QITS_PUBLIC_CLAIM_ENABLED` | `true`: claim `/onboarding` on qits-public and register it at the public ingress (needs the workload certificate) |
 | `QITS_PUBLIC_ENDPOINT_HOST` / `QITS_PUBLIC_ENDPOINT_PORT` | from the deployer (`endpoints.yml`): the public ingress; without them nothing is registered there |
-| `QITS_ONBOARDING_PUBLIC_BASE` | `https://public.qits.<QITS_DOMAIN>/onboarding` |
+| `QITS_ONBOARDING_PUBLIC_BASE` | `<public origin>/onboarding` (below) |
 | `QITS_ONBOARDING_DEFAULT_TTL` / `QITS_ONBOARDING_MAX_TTL` | `24h` / `168h` |
 | `QITS_NETWORK_ACCESS_URL` | `https://network-access.qits.<QITS_DOMAIN>/network-access` |
 | `QITS_IDP_URL` | `https://idp.qits.<QITS_DOMAIN>/idp` |
@@ -268,10 +269,14 @@ cannot be written is a WARN and does not change the answer.
 
 The database (`QITS_RESOURCE_DB_*`), the idp client (`QITS_RESOURCE_IDP_*`) and
 the certificate files come from the deployer (`.config/qits/deployments.yml`).
-The addresses the page and script hand out are derived from `QITS_DOMAIN`: the
-sign-in `https://idp.qits.<d>/idp`, the CLI
-`https://public.qits.<d>/artifacts/public/cli/qits/latest`, the APK
-`https://public.qits.<d>/artifacts/public/apk/qits-landing-kotlinapp/latest` and
+The **public origin** is `https://<QITS_PUBLIC_ENDPOINT_HOST>:<QITS_PUBLIC_ENDPOINT_PORT>`
+when the deployer sets both (port 443 is left out), else `https://public.qits.<d>`. It
+comes from the deployer and not from a constant, so the links move to the public ingress,
+and lose the port when the ingress takes 443, without a change of code (qits-5347).
+On it are the page and script (`/onboarding`), the CLI
+(`/artifacts/public/cli/qits/latest`) and the APK
+(`/artifacts/public/apk/qits-landing-kotlinapp/latest`). The other addresses the page and
+script hand out are derived from `QITS_DOMAIN`: the sign-in `https://idp.qits.<d>/idp` and
 qits-system `https://system.qits.<d>/system`.
 
 ## When nothing connects
@@ -327,7 +332,7 @@ A service client minting DEVICE must name `ownerUserId`.
    too (both checked live on 2026-12-20). The answer is the token,
    shown once: `{id, …, token, pageUrl, redeemUrl, line}`. The row is audited as
    MINT by `dev-qits-onboarding`.
-5. Open `pageUrl` (`https://public.qits.<domain>/onboarding/#t=<token>`) on the
+5. Open `pageUrl` (`<public origin>/onboarding/?k=<key>#t=<token>`) on the
    phone or laptop: the page redeems it and shows the config and QR code. On a
    Linux workstation run `line` instead. Bring the tunnel up, then mint everything
    else the ordinary way.

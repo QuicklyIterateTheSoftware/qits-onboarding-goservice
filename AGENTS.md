@@ -13,7 +13,8 @@ Go service implementing `qits-onboarding` (epic qits-2749). Read README.md first
 - **Every mint, revoke and redeem is audited**, a refused or failed one too, through
   `audit.Recorder.Record`; an audit insert failure is a WARN and never changes the answer.
 - **Two muxes.** The private handler (`internal/api`) never serves the public routes, and
-  the public one (`internal/public`, claimed on qits-public) serves only them: never
+  the public one (`internal/public`, claimed on qits-public and registered at the public
+  ingress) serves only them: never
   `/onboarding/api` or `/onboarding/q`. TestEverythingElseIsNotFound holds both.
 - **The redeem is one transaction**: lock the row, make the peer, mark it redeemed, commit;
   any failure after the peer exists revokes it. The page sends only `{token, publicKey,

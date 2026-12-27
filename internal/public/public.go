@@ -1,8 +1,10 @@
 // Package public is what qits-onboarding answers on qits-public, at
-// https://public.qits.<QITS_DOMAIN>/onboarding (qits-4239). The prefix is
-// declared in .config/qits/public.yml and claimed with qits-integrations-golib
-// publicclaim, which strips every credential before a request reaches
-// Handler: every request here is anonymous, from the public internet.
+// https://public.qits.<QITS_DOMAIN>/onboarding (qits-4239), and on the public
+// ingress, at https://qits.public.<QITS_DOMAIN>:8443/onboarding (qits-5347).
+// The prefix is declared in .config/qits/public.yml and endpoints.yml and
+// claimed with qits-integrations-golib publicclaim, which strips every
+// credential before a request reaches Handler: every request here is
+// anonymous, from the public internet.
 //
 // Handler is a mux of its own, never the service's private one:
 //
@@ -36,7 +38,7 @@ import (
 	"qits.wohlben.eu/qits-onboarding-goservice/internal/tokens"
 )
 
-// Prefix is the claimed prefix, as public.yml declares it.
+// Prefix is the claimed prefix, as public.yml and endpoints.yml declare it.
 const Prefix = "/onboarding"
 
 // MaxRedeemBytes bounds a redeem's body; more answers 413.

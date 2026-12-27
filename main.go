@@ -1,12 +1,12 @@
 // Command qits-onboarding-goservice is qits-onboarding (epic qits-2749):
 // one-time onboarding tokens for a person, a device, a workstation or a
 // target, minted, listed and revoked on the private API under
-// /onboarding/api, and redeemed for a tunnel on qits-public under
-// /onboarding (the page, the one-line script, the redeem and the node
+// /onboarding/api, and redeemed for a tunnel on qits-public and the public
+// ingress under /onboarding (the page, the one-line script, the redeem and the node
 // helper), a redeemed PERSON token's peer handed to the user who registered
 // with it (internal/adopt), every call audited in ob_audit. Every token
 // carries a download key the service signs (internal/downloadkeys), and the
-// service tells qits-public its public key and the keys that ended.
+// service tells both public entries its public key and the keys that ended.
 package main
 
 import (
@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -200,8 +201,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	if listening != nil {
 		listening(plain.Addr(), secure)
 	}
-	// The claim of /onboarding on qits-public, beside the service's own
-	// server and never in its way. It releases and drains when ctx ends, or
+	// The claim of /onboarding on both public entries, beside the service's
+	// own server and never in its way. It releases and drains when ctx ends, or
 	// when the server fails, before run returns.
 	claimCtx, stopClaim := context.WithCancel(ctx)
 	claimed := startPublicClaim(claimCtx, cfg, creds, publicHandler, issuer, log)
@@ -211,27 +212,32 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	return err
 }
 
-// publicClaimWait bounds the wait for the claim's release and drain on
-// shutdown: publicclaim's ReleaseGrace (1 s) and DrainTimeout (20 s), and
-// some slack, within the task's stop grace period.
+// publicClaimWait bounds the wait for the release and drain on shutdown:
+// publicclaim's ReleaseGrace (1 s) and DrainTimeout (20 s), and some slack,
+// within the task's stop grace period. Both entries drain at the same time.
 var publicClaimWait = 25 * time.Second
 
-// startPublicClaim claims public.Prefix on qits-public with the workload
-// certificate and serves h there until ctx ends. It runs only with the
-// switch on (QITS_PUBLIC_CLAIM_ENABLED, default true), a public address
-// (QITS_DOMAIN) and the service's own client; else it returns nil. Its
-// failure only logs: the private side serves without it. The channel closes
-// when the claim has released and drained. The service is an issuer of
-// download keys there: after its claim, each session sends the ended backlog,
-// then the public key (.config/qits/public.yml `issuer: true`).
+// The registrations at the two public entries. Variables so that a test can
+// point them at its own entries.
+var (
+	serveQitsPublic    = publicclaim.Serve
+	servePublicIngress = publicclaim.ServeIngress
+)
+
+// startPublicClaim claims public.Prefix on qits-public (QITS_DOMAIN) and
+// registers it at the public ingress (QITS_PUBLIC_ENDPOINT_HOST and _PORT,
+// which the deployer sets for .config/qits/endpoints.yml) with the workload
+// certificate, and serves h at both until ctx ends (qits-5347). It runs only
+// with the switch on (QITS_PUBLIC_CLAIM_ENABLED, default true) and the
+// service's own client; else it returns nil. A failure at one entry only
+// logs: the other and the private side serve without it. The channel closes
+// when both have released and drained. The service is an issuer of download
+// keys at both (`issuer: true` in public.yml and endpoints.yml): one Issuer
+// serves both, so a key that ends is refused at both.
 func startPublicClaim(ctx context.Context, cfg config.Config, creds *auth.ClientCredentials, h http.Handler,
 	issuer *publicclaim.Issuer, log *slog.Logger) <-chan struct{} {
 	if !cfg.PublicClaim {
 		log.Info("the public claim is off (QITS_PUBLIC_CLAIM_ENABLED=false)")
-		return nil
-	}
-	if publicclaim.DefaultAddress() == "" {
-		log.Info("no public claim: no public address (QITS_DOMAIN)")
 		return nil
 	}
 	if creds == nil {
@@ -240,19 +246,32 @@ func startPublicClaim(ctx context.Context, cfg config.Config, creds *auth.Client
 	}
 	workload := &trust.Workload{URL: trust.WorkloadURL(), Tokens: creds}
 	go workload.Run(ctx)
+	opts := publicclaim.Options{
+		Prefixes: []string{public.Prefix},
+		Handler:  h,
+		Workload: workload,
+		Issuer:   issuer,
+		Log:      log,
+	}
+	var both sync.WaitGroup
+	if publicclaim.DefaultAddress() == "" {
+		log.Info("no claim on qits-public: no public address (QITS_DOMAIN)")
+	} else {
+		both.Go(func() {
+			if err := serveQitsPublic(ctx, opts); err != nil {
+				log.Error("the public claim did not start; the service serves without it", "error", err)
+			}
+		})
+	}
+	both.Go(func() {
+		if err := servePublicIngress(ctx, opts); err != nil {
+			log.Error("the registration at the public ingress did not start; the service serves without it", "error", err)
+		}
+	})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		err := publicclaim.Serve(ctx, publicclaim.Options{
-			Prefixes: []string{public.Prefix},
-			Handler:  h,
-			Workload: workload,
-			Issuer:   issuer,
-			Log:      log,
-		})
-		if err != nil {
-			log.Error("the public claim did not start; the private side serves without it", "error", err)
-		}
+		both.Wait()
 	}()
 	return done
 }

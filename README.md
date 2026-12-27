@@ -10,8 +10,9 @@ page or with the one-line script, for a WireGuard tunnel.
 - Go, module `qits.wohlben.eu/qits-onboarding-goservice`, on Postgres with sqlc
   (pgx/v5) and the qits-integrations-golib parts every Go service uses.
 - The private side (qits-4238), the public side on qits-public, at
-  `https://public.qits.<domain>/onboarding` (qits-4239), and the PERSON
-  hand-over (qits-4240).
+  `https://public.qits.<domain>/onboarding` (qits-4239), and on the public
+  ingress, at `https://qits.public.<domain>:8443/onboarding` (qits-5347), and the
+  PERSON hand-over (qits-4240).
 
 ## Tokens
 
@@ -82,7 +83,12 @@ curl -fsS -H "Authorization: Bearer $TOKEN" https://onboarding.qits.<domain>/onb
 
 The service claims `/onboarding` on qits-public itself (`.config/qits/public.yml`,
 qits-integrations-golib `publicclaim` over its workload certificate, behind
-`QITS_PUBLIC_CLAIM_ENABLED`), and serves it from its own mux (`internal/public`):
+`QITS_PUBLIC_CLAIM_ENABLED`), and registers it at the public ingress too
+(`.config/qits/endpoints.yml`, `publicclaim.ServeIngress`), so that it answers at
+`https://qits.public.<domain>:8443/onboarding` with the same access while the public
+services move there (qits-5347; `public.yml` goes once the ingress has port 443). The
+two are independent: a failure at one only logs. It serves both from its own mux
+(`internal/public`):
 anonymous, no cookies, `Cache-Control: no-store` on every answer. Nothing else is
 public: `/onboarding/api` and `/onboarding/q` are 404 there, and the private host
 never serves these routes.
@@ -182,10 +188,10 @@ first fetch at most 30 s. No public request causes a fetch.
 
 ## Download keys (qits-5197)
 
-qits-public is to answer a path that is not `access: open` only to a request with a
+Each public entry (qits-public, the public ingress) is to answer a path that is not `access: open` only to a request with a
 valid download key (qits-integrations-golib `downloadkey`), checked offline before
 any service is asked. qits-onboarding is an issuer (`issuer: true` in
-`.config/qits/public.yml`):
+`.config/qits/public.yml` and `endpoints.yml`):
 
 - **The signing key** is one Ed25519 key, made by the first task that finds none and
   stored in `ob_signing_key` (insert-if-absent and read back in one transaction, so two
@@ -196,7 +202,8 @@ any service is asked. qits-onboarding is an issuer (`issuer: true` in
   redeem hashes the whole token, as before. The script, the page and the lines send it as
   `Qits-Key` (the page also as `?k=`, on the redeem for its CORS preflight and on its APK
   and CLI links); the programs the script runs get it as `QITS_ONBOARDING_KEY`.
-- **The entry learns it over the claim's session** (publicclaim `Options.Issuer`): after
+- **Both entries learn it over their sessions** (one publicclaim `Issuer` for both, so a
+  key that ends is refused at both): after
   the claim, the ended backlog (every revoked token's key, and every key redeemed at
   least 15 minutes ago, while its expiry is ahead), then the public key.
 - **A key ends** at once on a revoke (`Issuer.End`), and 15 minutes after a redeem (desk
@@ -251,7 +258,8 @@ cannot be written is a WARN and does not change the answer.
 | Name | Default |
 |---|---|
 | `QITS_HTTP_ADDR` / `QITS_HTTPS_ADDR` | `:8080` / `:443` |
-| `QITS_PUBLIC_CLAIM_ENABLED` | `true`: claim `/onboarding` on qits-public (needs the workload certificate and `QITS_PUBLIC_CLAIM_ADDR` from the deployer) |
+| `QITS_PUBLIC_CLAIM_ENABLED` | `true`: claim `/onboarding` on qits-public and register it at the public ingress (needs the workload certificate) |
+| `QITS_PUBLIC_ENDPOINT_HOST` / `QITS_PUBLIC_ENDPOINT_PORT` | from the deployer (`endpoints.yml`): the public ingress; without them nothing is registered there |
 | `QITS_ONBOARDING_PUBLIC_BASE` | `https://public.qits.<QITS_DOMAIN>/onboarding` |
 | `QITS_ONBOARDING_DEFAULT_TTL` / `QITS_ONBOARDING_MAX_TTL` | `24h` / `168h` |
 | `QITS_NETWORK_ACCESS_URL` | `https://network-access.qits.<QITS_DOMAIN>/network-access` |
@@ -328,7 +336,7 @@ A service client minting DEVICE must name `ownerUserId`.
 
 If the redeem answers 503 `try-again`, no edge has reported to qits-network-access
 yet; if the page does not load, qits-public or the claim is down (the service
-logs `public claim` lines; `QITS_PUBLIC_CLAIM_ENABLED=false` turns the claim off).
+logs `public claim` lines; `QITS_PUBLIC_CLAIM_ENABLED=false` turns off both entries).
 
 ## Build and test
 
@@ -351,7 +359,7 @@ QITS_GOLDEN_UPDATE=true go test ./internal/contracts/...
 ## Layout
 
 ```
-main.go                     config → auth.FromEnv → telemetry → db.OpenFromEnv → db.Migrate → adopt.Run, tlsserve.Serve, publicclaim.Serve
+main.go                     config → auth.FromEnv → telemetry → db.OpenFromEnv → db.Migrate → adopt.Run, tlsserve.Serve, publicclaim.Serve and ServeIngress
 internal/config             the environment above
 internal/tokens             the domain: mint, list, revoke, redeem, the token form and derived state
 internal/adopt              the PERSON hand-over loop

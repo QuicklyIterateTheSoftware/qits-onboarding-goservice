@@ -1,0 +1,14 @@
+# What this application may publish on the public ingress, at
+# https://qits.public.<domain>:8443 (qits-5347): the same path and access as public.yml, so it
+# answers at both while the services move. The service registers it itself with publicclaim
+# ServeIngress (main.go startPublicClaim). public.yml goes with qits-5347 once the switch of
+# port 443 to the ingress is done.
+#
+# /onboarding is what public.yml describes: the anonymous public routes only (internal/public),
+# each request only with a live download key (access: key). issuer: the service sends the ingress
+# its ended keys and its public key, as it does qits-public.
+version: 1
+issuer: true
+endpoints:
+  - https: /onboarding
+    access: key

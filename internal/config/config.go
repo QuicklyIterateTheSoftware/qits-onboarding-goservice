@@ -27,7 +27,7 @@ type Config struct {
 	TLSAddr         string
 	DBRetryDeadline time.Duration
 	Ingress         IngressConfig
-	// PublicClaim switches the claim of /onboarding on qits-public.
+	// PublicClaim switches the claim of /onboarding at both public entries.
 	PublicClaim bool
 	// PublicBase is the public page and one-line script, written into every
 	// mint answer: <base>/#t=<token>, <base>/redeem, curl -fsSL <base> | sh.

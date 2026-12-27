@@ -10,7 +10,7 @@ require (
 	gopkg.in/yaml.v3 v3.0.1
 	qits.wohlben.eu/qits-certificates-golden-masters v0.20261225.61051
 	qits.wohlben.eu/qits-idp-golden-masters v0.20261226.175548
-	qits.wohlben.eu/qits-integrations-golib v0.20261227.71907
+	qits.wohlben.eu/qits-integrations-golib v0.20261227.95558
 	qits.wohlben.eu/qits-system-golden-masters v0.20261227.23927
 )
 
